@@ -9,6 +9,14 @@ from pydantic import BaseModel, Field
 def extract_messages_from_payload(data: dict[str, Any]) -> list[dict[str, Any]]:
     """Extract conversation messages from supported payload formats."""
     messages = data.get("messages")
+
+    # u2claw Structure B: messages is a dict wrapper containing the API request params
+    if isinstance(messages, dict):
+        nested = messages.get("messages")
+        if isinstance(nested, list):
+            return nested
+        return []
+
     if isinstance(messages, list):
         return messages
 
@@ -56,6 +64,13 @@ def extract_normalized_messages_from_payload(data: dict[str, Any]) -> list[dict[
 
 def extract_normalized_tools_from_payload(data: dict[str, Any]) -> list[dict[str, Any]]:
     """Extract tool definitions and normalize them to OpenAI-compatible tools."""
+    # u2claw Structure B: tools live inside the messages dict wrapper
+    messages = data.get("messages")
+    if isinstance(messages, dict):
+        tools = messages.get("tools")
+        if isinstance(tools, list):
+            return tools  # Already OpenAI-format
+
     body_json = extract_request_body_json(data)
     tools = body_json.get("tools")
     if not isinstance(tools, list):
@@ -114,11 +129,18 @@ def extract_source_metadata_from_payload(data: dict[str, Any]) -> dict[str, Any]
     result = {
         "metadata": metadata,
         "timestamp": first_non_empty(data.get("timestamp"), data.get("created_at"), request.get("timestamp")),
-        "model_requested": first_non_empty(body_json.get("model"), data.get("model")),
+        "model_requested": first_non_empty(body_json.get("model"), data.get("model"), data.get("model_name")),
         "user_agent": first_non_empty(data.get("user_agent"), request.get("user_agent"), request.get("userAgent")),
         "request_id": first_non_empty(data.get("request_id"), data.get("requestId"), request.get("request_id"), request.get("requestId")),
         "trace_id": first_non_empty(data.get("trace_id"), data.get("traceId"), request.get("trace_id"), request.get("traceId")),
     }
+    # u2claw-specific fields
+    u2claw_user_id = first_non_empty(data.get("user_id"))
+    if u2claw_user_id is not None:
+        result["user_id"] = u2claw_user_id
+    u2claw_record_id = first_non_empty(data.get("id"))
+    if u2claw_record_id is not None:
+        result["u2claw_id"] = u2claw_record_id
     return {key: value for key, value in result.items() if value not in (None, {}, [])}
 
 
@@ -400,10 +422,56 @@ def _extract_text_content(content: Any) -> str:
     return str(content) if content else ""
 
 
+def _append_u2claw_final_assistant(
+    data: dict[str, Any], messages: list[dict[str, Any]]
+) -> None:
+    """Reconstruct the final assistant message from u2claw streaming chunks.
+
+    Appends the reconstructed message to *messages* in-place if:
+    - The payload carries a u2claw ``response`` field (list of streaming chunks).
+    - The reconstruction produces a non-empty assistant message.
+    - The *messages* list does NOT already end with an assistant turn whose
+      text content matches the reconstructed content prefix (defensive
+      deduplication).
+
+    This function is a no-op for non-u2claw payloads (no ``response`` field).
+    """
+    response = data.get("response")
+    if not isinstance(response, list) or not response:
+        return
+
+    from claw_data_filter.importers.u2claw_response import (
+        reconstruct_final_assistant_message,
+    )
+
+    reconstructed = reconstruct_final_assistant_message(response)
+    if reconstructed is None:
+        return
+
+    # ── Defensive check: don't append if messages already contain a matching
+    #    final assistant turn ──
+    if messages and messages[-1].get("role") == "assistant":
+        existing_content = messages[-1].get("content")
+        new_content = reconstructed.get("content")
+        if isinstance(existing_content, str) and isinstance(new_content, str):
+            # Heuristic: check prefix match (first 120 chars) to avoid
+            # duplicating content that already exists in messages.
+            existing_prefix = existing_content.strip()[:120]
+            new_prefix = new_content.strip()[:120]
+            if existing_prefix and new_prefix and existing_prefix == new_prefix:
+                return
+
+    messages.append(reconstructed)
+
+
 def extract_import_fields_from_payload(data: dict[str, Any]) -> dict[str, Any]:
     """Extract import-time fields without constructing a Pydantic Sample model."""
     messages = extract_normalized_messages_from_payload(data)
     normalized_tools = extract_normalized_tools_from_payload(data)
+
+    # ── u2claw: reconstruct the final assistant turn from streaming chunks ──
+    _append_u2claw_final_assistant(data, messages)
+
     normalized_user_turns = extract_normalized_user_turns_from_messages(messages)
     source_metadata = extract_source_metadata_from_payload(data)
     source_locator = extract_source_locator_from_payload(data)
