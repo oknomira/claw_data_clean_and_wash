@@ -1,0 +1,46 @@
+[paths]
+source_dir = "/kanas/nlp/liuchang/manydata/u2claw_data"
+unpack_dir = "/kanas/nlp/liuchang/manydata/u2claw_verify/uncompress"
+work_dir = "/kanas/nlp/liuchang/manydata/u2claw_verify/work"
+db_path = "/kanas/nlp/liuchang/manydata/u2claw_verify/pipeline.duckdb"
+export_dir = "/kanas/nlp/liuchang/manydata/u2claw_verify/export"
+log_dir = "/kanas/nlp/liuchang/manydata/u2claw_verify/logs"
+
+[llm]
+endpoint = "http://127.0.0.1:8000/v1"
+model_id = "qwen35"
+timeout = 120.0
+max_retries = 3
+retry_base_delay = 5.0
+retry_max_delay = 30.0
+
+[import]
+workers = 4
+chunk_size = 16
+max_pending_chunks = 4
+reconnect_every_chunks = 50
+skip_errors = true
+
+[session_merge]
+enabled = false
+
+[round_feedback]
+enabled = false
+
+[export]
+response_progress_rate = ""
+user_satisfied_rate = ""
+user_negative_feedback_rate = ""
+empty_response = false
+num_turns_min = 1
+session_merge_keep = true
+has_error = false
+keep_intermediate = true
+unisound_config_path = "configs/unisound_export.autoprocess.json"
+
+[schedule]
+cron = "*/30 * * * *"
+
+[web]
+host = "0.0.0.0"
+port = 8503

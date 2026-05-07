@@ -1,0 +1,123 @@
+{
+  "total_samples": 12,
+  "categories_covered": [
+    "struct_a_stop",
+    "struct_b_stop",
+    "empty_response",
+    "struct_b_tool_calls",
+    "with_images",
+    "length",
+    "struct_a_tool_calls",
+    "bootstrap"
+  ],
+  "samples": [
+    {
+      "fixture_file": "sample_01_id4975.json",
+      "source_file": "u2claw_data_2026-04-20_010047_to_2026-04-21_010047.jsonl",
+      "id": 4975,
+      "structure": "A",
+      "finish_reason": "stop",
+      "message_count": 18,
+      "category": "struct_a_stop"
+    },
+    {
+      "fixture_file": "sample_02_id4976.json",
+      "source_file": "u2claw_data_2026-04-20_010047_to_2026-04-21_010047.jsonl",
+      "id": 4976,
+      "structure": "A",
+      "finish_reason": "stop",
+      "message_count": 2,
+      "category": "struct_a_stop"
+    },
+    {
+      "fixture_file": "sample_03_id4967.json",
+      "source_file": "u2claw_data_2026-04-20_010047_to_2026-04-21_010047.jsonl",
+      "id": 4967,
+      "structure": "A",
+      "finish_reason": "tool_calls",
+      "message_count": 2,
+      "category": "struct_a_tool_calls"
+    },
+    {
+      "fixture_file": "sample_04_id4968.json",
+      "source_file": "u2claw_data_2026-04-20_010047_to_2026-04-21_010047.jsonl",
+      "id": 4968,
+      "structure": "A",
+      "finish_reason": "tool_calls",
+      "message_count": 4,
+      "category": "struct_a_tool_calls"
+    },
+    {
+      "fixture_file": "sample_05_id7430.json",
+      "source_file": "u2claw_data_2026-04-29_010029_to_2026-04-30_010029.jsonl",
+      "id": 7430,
+      "structure": "B",
+      "finish_reason": "stop",
+      "message_count": 2,
+      "category": "struct_b_stop"
+    },
+    {
+      "fixture_file": "sample_06_id7440.json",
+      "source_file": "u2claw_data_2026-04-29_010029_to_2026-04-30_010029.jsonl",
+      "id": 7440,
+      "structure": "B",
+      "finish_reason": "stop",
+      "message_count": 20,
+      "category": "struct_b_stop"
+    },
+    {
+      "fixture_file": "sample_07_id7431.json",
+      "source_file": "u2claw_data_2026-04-29_010029_to_2026-04-30_010029.jsonl",
+      "id": 7431,
+      "structure": "B",
+      "finish_reason": "tool_calls",
+      "message_count": 2,
+      "category": "struct_b_tool_calls"
+    },
+    {
+      "fixture_file": "sample_08_id7432.json",
+      "source_file": "u2claw_data_2026-04-29_010029_to_2026-04-30_010029.jsonl",
+      "id": 7432,
+      "structure": "B",
+      "finish_reason": "tool_calls",
+      "message_count": 4,
+      "category": "struct_b_tool_calls"
+    },
+    {
+      "fixture_file": "sample_09_id5219.json",
+      "source_file": "u2claw_data_2026-04-20_010047_to_2026-04-21_010047.jsonl",
+      "id": 5219,
+      "structure": "A",
+      "finish_reason": "tool_calls",
+      "message_count": 2,
+      "category": "with_images"
+    },
+    {
+      "fixture_file": "sample_10_id4979.json",
+      "source_file": "u2claw_data_2026-04-20_010047_to_2026-04-21_010047.jsonl",
+      "id": 4979,
+      "structure": "A",
+      "finish_reason": "tool_calls",
+      "message_count": 4,
+      "category": "bootstrap"
+    },
+    {
+      "fixture_file": "sample_11_id5022.json",
+      "source_file": "u2claw_data_2026-04-20_010047_to_2026-04-21_010047.jsonl",
+      "id": 5022,
+      "structure": "A",
+      "finish_reason": "length",
+      "message_count": 6,
+      "category": "length"
+    },
+    {
+      "fixture_file": "sample_12_id4985.json",
+      "source_file": "u2claw_data_2026-04-20_010047_to_2026-04-21_010047.jsonl",
+      "id": 4985,
+      "structure": "A",
+      "finish_reason": null,
+      "message_count": 2,
+      "category": "empty_response"
+    }
+  ]
+}

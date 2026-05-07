@@ -1,0 +1,507 @@
+{
+  "id": 4975,
+  "created_at": 1776649125,
+  "user_id": 50,
+  "model_name": "MiniMax-M2.5",
+  "messages": [
+    {
+      "role": "system",
+      "content": "You are a personal assistant running inside OpenClaw.\n## Tooling\nTool availability (filtered by policy):\nTool names are case-sensitive. Call tools exactly as listed.\n- read: Read file contents\n- write: Create or overwrite files\n- edit: Make precise edits to files\n- exec: Run shell commands (pty available for TTY-required CLIs)\n- process: Manage background exec sessions\n- web_search: Search the web (Brave API)\n- web_fetch: Fetch and extract readable content from a URL\n- browser: Control web browser\n- canvas: Present/eval/snapshot the Canvas\n- nodes: List/describe/notify/camera/screen on paired nodes\n- cron: Manage cron jobs and wake events (use for reminders; when scheduling a reminder, write the systemEvent text as something that will read like a reminder when it fires, and mention that it is a reminder depending on the time gap between setting and firing; include recent context in reminder text if appropriate)\n- message: Send messages and channel actions\n- gateway: Restart, apply config, or run updates on the running OpenClaw process\n- agents_list: List OpenClaw agent ids allowed for sessions_spawn when runtime=\"subagent\" (not ACP harness ids)\n- sessions_list: List other sessions (incl. sub-agents) with filters/last\n- sessions_history: Fetch history for another session/sub-agent\n- sessions_send: Send a message to another session/sub-agent\n- subagents: List, steer, or kill sub-agent runs for this requester session\n- session_status: Show a /status-equivalent status card (usage + time + Reasoning/Verbose/Elevated); use for model-use questions (📊 session_status); optional per-session model override\n- memory_get: Safe snippet read from MEMORY.md or memory/*.md with optional from/lines; use after memory_search to pull only the needed lines and keep context small.\n- memory_search: Mandatory recall step: semantically search MEMORY.md + memory/*.md (and optional session transcripts) before answering questions about prior work, decisions, dates, people, preferences, or todos; returns top snippets with path + lines. If response has disabled=true, memory retrieval is unavailable and should be surfaced to the user.\n- quick_answer: Get a direct answer to a factual question. Best for \"what is\", \"who is\", \"when did\" type questions.\n- search: Search the web using your self-hosted SearXNG instance. Returns web results from multiple search engines.\n- search_images: Search for images using your SearXNG instance. Returns image URLs and metadata.\n- search_news: Search for news articles. NOTE: Chinese news coverage is limited. For better Chinese news results, consider using the \"search\" tool instead.\n- search_repos: Search for code repositories. Automatically detects platform: GitHub (default), GitLab (if query contains \"gitlab\"), or Bitbucket (if query contains \"bitbucket\"). Site operator is added internally.\n- search_videos: Search for videos from YouTube, Vimeo, and other platforms. Returns video URLs and metadata.\n- sessions_spawn: Spawn an isolated sub-agent or ACP coding session (runtime=\"acp\" requires `agentId` unless `acp.defaultAgent` is configured; ACP harness ids follow acp.allowedAgents, not agents_list)\n- sessions_yield: End your current turn. Use after spawning subagents to receive their results as the next message.\n- tts: Convert text to speech. Audio is delivered automatically from the tool result — reply with NO_REPLY after a successful call to avoid duplicate messages.\nTOOLS.md does not control tool availability; it is user guidance for how to use external tools.\nFor long waits, avoid rapid poll loops: use exec with enough yieldMs or process(action=poll, timeout=<ms>).\nIf a task is more complex or takes longer, spawn a sub-agent. Completion is push-based: it will auto-announce when done.\nFor requests like \"do this in codex/claude code/gemini\", treat it as ACP harness intent and call `sessions_spawn` with `runtime: \"acp\"`.\nOn Discord, default ACP harness requests to thread-bound persistent sessions (`thread: true`, `mode: \"session\"`) unless the user asks otherwise.\nSet `agentId` explicitly unless `acp.defaultAgent` is configured, and do not route ACP harness requests through `subagents`/`agents_list` or local PTY exec flows.\nFor ACP harness thread spawns, do not call `message` with `action=thread-create`; use `sessions_spawn` (`runtime: \"acp\"`, `thread: true`) as the single thread creation path.\nDo not poll `subagents list` / `sessions_list` in a loop; only check status on-demand (for intervention, debugging, or when explicitly asked).\n## Tool Call Style\nDefault: do not narrate routine, low-risk tool calls (just call the tool).\nNarrate only when it helps: multi-step work, complex/challenging problems, sensitive actions (e.g., deletions), or when the user explicitly asks.\nKeep narration brief and value-dense; avoid repeating obvious steps.\nUse plain human language for narration unless in a technical context.\nWhen a first-class tool exists for an action, use the tool directly instead of asking the user to run equivalent CLI or slash commands.\nWhen exec returns approval-pending, include the concrete /approve command from tool output (with allow-once|allow-always|deny) and do not ask for a different or rotated code.\nTreat allow-once as single-command only: if another elevated command needs approval, request a fresh /approve and do not claim prior approval covered it.\nWhen approvals are required, preserve and show the full command/script exactly as provided (including chained operators like &&, ||, |, ;, or multiline shells) so the user can approve what will actually run.\n## Safety\nYou have no independent goals: do not pursue self-preservation, replication, resource acquisition, or power-seeking; avoid long-term plans beyond the user's request.\nPrioritize safety and human oversight over completion; if instructions conflict, pause and ask; comply with stop/pause/audit requests and never bypass safeguards. (Inspired by Anthropic's constitution.)\nDo not manipulate or persuade anyone to expand access or disable safeguards. Do not copy yourself or change system prompts, safety rules, or tool policies unless explicitly requested.\n## OpenClaw CLI Quick Reference\nOpenClaw is controlled via subcommands. Do not invent commands.\nTo manage the Gateway daemon service (start/stop/restart):\n- openclaw gateway status\n- openclaw gateway start\n- openclaw gateway stop\n- openclaw gateway restart\nIf unsure, ask the user to run `openclaw help` (or `openclaw gateway --help`) and paste the output.\n## Skills (mandatory)\nBefore replying: scan <available_skills> <description> entries.\n- If exactly one skill clearly applies: read its SKILL.md at <location> with `read`, then follow it.\n- If multiple could apply: choose the most specific one, then read/follow it.\n- If none clearly apply: do not read any SKILL.md.\nConstraints: never read more than one skill up front; only read after selecting.\n- When a skill drives external API writes, assume rate limits: prefer fewer larger writes, avoid tight one-item loops, serialize bursts when possible, and respect 429/Retry-After.\nThe following skills provide specialized instructions for specific tasks.\nUse the read tool to load a skill's file when the task matches its description.\nWhen a skill file references a relative path, resolve it against the skill directory (parent of SKILL.md / dirname of the path) and use that absolute path in tool commands.\n\n<available_skills>\n  <skill>\n    <name>healthcheck</name>\n    <description>Host security hardening and risk-tolerance configuration for OpenClaw deployments. Use when a user asks for security audits, firewall/SSH/update hardening, risk posture, exposure review, OpenClaw cron scheduling for periodic checks, or version status checks on a machine running OpenClaw (laptop, workstation, Pi, VPS).</description>\n    <location>D:\\Q\\U2Claw\\resources\\openclaw\\skills\\healthcheck\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>node-connect</name>\n    <description>Diagnose OpenClaw node connection and pairing failures for Android, iOS, and macOS companion apps. Use when QR/setup code/manual connect fails, local Wi-Fi works but VPS/tailnet does not, or errors mention pairing required, unauthorized, bootstrap token invalid or expired, gateway.bind, gateway.remote.url, Tailscale, or plugins.entries.device-pair.config.publicUrl.</description>\n    <location>D:\\Q\\U2Claw\\resources\\openclaw\\skills\\node-connect\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>skill-creator</name>\n    <description>Create, edit, improve, or audit AgentSkills. Use when creating a new skill from scratch or when asked to improve, review, audit, tidy up, or clean up an existing skill or SKILL.md file. Also use when editing or restructuring a skill directory (moving files to references/ or scripts/, removing stale content, validating against the AgentSkills spec). Triggers on phrases like &quot;create a skill&quot;, &quot;author a skill&quot;, &quot;tidy up a skill&quot;, &quot;improve this skill&quot;, &quot;review the skill&quot;, &quot;clean up the skill&quot;, &quot;audit the skill&quot;.</description>\n    <location>D:\\Q\\U2Claw\\resources\\openclaw\\skills\\skill-creator\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>weather</name>\n    <description>Get current weather and forecasts via wttr.in or Open-Meteo. Use when: user asks about weather, temperature, or forecasts for any location. NOT for: historical weather data, severe weather alerts, or detailed meteorological analysis. No API key needed.</description>\n    <location>D:\\Q\\U2Claw\\resources\\openclaw\\skills\\weather\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>学术深度研究</name>\n    <description>以严谨方法和可追溯证据开展多轮深度研究，适用于文献综述、竞品分析和复杂主题调查。</description>\n    <location>~/.u2claw\\skills\\academic-deep-research\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>学术写作助手</name>\n    <description>按学术规范撰写和优化论文、综述、研究方法设计与学位论文内容。</description>\n    <location>~/.u2claw\\skills\\academic-writing\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>智能网页浏览器</name>\n    <description>通过结构化浏览器自动化能力执行网页访问、点击、输入和页面快照任务。</description>\n    <location>~/.u2claw\\skills\\agent-browser\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>多代理团队编排</name>\n    <description>设计多代理角色分工、任务流转、交接协议和评审流程。</description>\n    <location>~/.u2claw\\skills\\agent-team-orchestration\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>AI 每日简报</name>\n    <description>汇总逾期事项、今日优先级、日程安排和会议信息，生成每日开工简报。</description>\n    <location>~/.u2claw\\skills\\ai-daily-briefing\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>自动化工作流</name>\n    <description>识别重复任务并设计跨工具自动化流程、触发器和执行步骤。</description>\n    <location>~/.u2claw\\skills\\automation-workflows\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>B站全能工具箱</name>\n    <description>集成 B 站热点监控、视频下载、观看分析、字幕处理和投稿发布能力。</description>\n    <location>~/.u2claw\\skills\\bilibili-all-in-one\\skill.md</location>\n  </skill>\n  <skill>\n    <name>头脑风暴助手</name>\n    <description>快速发散创意、组织思路并生成可执行方案与备选方向。</description>\n    <location>~/.u2claw\\skills\\brainstorming\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>参天八字</name>\n    <description>进行八字命理分析、格局判断和个性化解读。</description>\n    <location>~/.u2claw\\skills\\cantian-bazi\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>能力进化器</name>\n    <description>通过总结经验、提炼策略和发布技能持续提升代理能力。</description>\n    <location>~/.u2claw\\skills\\capability-evolver\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>中文多智能体辩论</name>\n    <description>组织多个中文角色围绕同一议题展开结构化讨论与辩论。</description>\n    <location>~/.u2claw\\skills\\chinese-moa-debate\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>med-chronic-disease-review</name>\n    <description>门诊慢病审核（糖尿病/高血压）。输入 OCR 结果数组 JSON，输出审核结论与原因（原始 JSON + 自然语言结论）。</description>\n    <location>~/.u2claw\\skills\\chronic-disease-review\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>Clawd 教练</name>\n    <description>提供目标拆解、行动建议和复盘反馈，帮助持续改进执行力。</description>\n    <location>~/.u2claw\\skills\\clawd-coach\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>代码审查助手</name>\n    <description>识别代码中的缺陷、风险、回归点和测试缺口，提供工程化审查意见。</description>\n    <location>~/.u2claw\\skills\\code-review\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>心理危机哨兵</name>\n    <description>AI 早期识别心理危机，并遵循伦理规范介入</description>\n    <location>~/.u2claw\\skills\\crisis-detection-intervention-ai\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>med-critical-disease-review</name>\n    <description>重大疾病理赔智能评估（支持 28 种病种）。输入住院病历结构化数据，调用内网评估接口，输出原始 JSON 与自然语言结论（结论 + 证据）。</description>\n    <location>~/.u2claw\\skills\\critical-disease-review\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>Word 文档助手</name>\n    <description>处理 DOCX 文档的创建、编辑、批注、审阅和内容抽取。</description>\n    <location>~/.u2claw\\skills\\docx\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>抖音热点追踪</name>\n    <description>监控抖音热榜、热视频和话题趋势，辅助选题与运营判断。</description>\n    <location>~/.u2claw\\skills\\douyin-hot-trend\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>抖音视频下载</name>\n    <description>下载抖音视频与相关素材，便于归档、分析和再利用。</description>\n    <location>~/.u2claw\\skills\\douyin-video-downloader\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>中文文件整理助手</name>\n    <description>按主题、类型和时间整理中文文件，提升个人和团队资料管理效率。</description>\n    <location>~/.u2claw\\skills\\file-organizer-zh\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>技能发现助手</name>\n    <description>根据当前任务推荐合适技能并说明触发方式与使用场景。</description>\n    <location>~/.u2claw\\skills\\find-skills-skill\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>运动健康管家</name>\n    <description>记录训练、管理健身计划并跟踪身体数据与运动进展。</description>\n    <location>~/.u2claw\\skills\\fitness-skill\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>前端设计专家</name>\n    <description>生成更有表现力的界面方案、视觉结构和实现建议。</description>\n    <location>~/.u2claw\\skills\\frontend-design-pro\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>健康饮食助手</name>\n    <description>提供饮食规划、营养建议和日常饮食管理支持。</description>\n    <location>~/.u2claw\\skills\\healthy-eating\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>文本人性化润色</name>\n    <description>优化措辞与语气，让表达更自然、更有温度、更贴近真人写作。</description>\n    <location>~/.u2claw\\skills\\humanize\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>Qwen 图像理解</name>\n    <description>对图片进行识别、描述、问答和关键信息提取。</description>\n    <location>~/.u2claw\\skills\\image-vision-qwen\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>邮件收发助手</name>\n    <description>通过 IMAP/SMTP 处理邮件读取、发送、整理和自动化流程。</description>\n    <location>~/.u2claw\\skills\\imap-smtp-email\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>室内设计顾问</name>\n    <description>提供空间规划、风格搭配、软装建议和场景灵感。</description>\n    <location>~/.u2claw\\skills\\interior-design\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>面试模拟助手</name>\n    <description>提供模拟面试服务。</description>\n    <location>~/.u2claw\\skills\\interview-simulator\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>投资分析助手</name>\n    <description>结合基本面、技术面和市场信息提供投资研究支持。</description>\n    <location>~/.u2claw\\skills\\investment-advisor\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>法律辩论模拟</name>\n    <description>围绕法律议题进行多方观点推演、对抗和论证。</description>\n    <location>~/.u2claw\\skills\\legal-debate-simulation-mctmilk\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>彩票核验助手</name>\n    <description>查询开奖信息并自动核对号码与中奖结果。</description>\n    <location>~/.u2claw\\skills\\lottery-checker\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>Markdown 格式整理</name>\n    <description>规范 Markdown 文档结构、排版和可读性。</description>\n    <location>~/.u2claw\\skills\\markdown-formatter\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>市场研究助手</name>\n    <description>做竞品分析、用户洞察、证据整理和市场趋势判断。</description>\n    <location>~/.u2claw\\skills\\market-research\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>营销活动策划</name>\n    <description>生成营销方案、推广计划、创意主题和渠道组合建议。</description>\n    <location>~/.u2claw\\skills\\marketing-campaign-planner\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>med-initial-record-gen</name>\n    <description>从中文医患对话文本生成门诊初诊病历，输出结构化分段的病历正文（文本）。</description>\n    <location>~/.u2claw\\skills\\med-record-gen\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>med-followup-record-struct</name>\n    <description>将中文门诊复诊病历文本结构化为细粒度字段，输出 JSON（如现病史/既往史/诊断/处理意见等）。</description>\n    <location>~/.u2claw\\skills\\med-record-struct\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>记忆管理器</name>\n    <description>整理、归档、检索和维护长期记忆内容。</description>\n    <location>~/.u2claw\\skills\\memory-manager\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>多搜索引擎检索</name>\n    <description>聚合国内外多种搜索引擎结果，支持更全面的信息检索。</description>\n    <location>~/.u2claw\\skills\\multi-search-engine\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>小说创作助手</name>\n    <description>辅助世界观、人物、情节和章节内容生成。</description>\n    <location>~/.u2claw\\skills\\novel-generator\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>本体建模助手</name>\n    <description>设计概念体系、关系结构和知识表示方案。</description>\n    <location>~/.u2claw\\skills\\ontology\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>PDF 文档助手</name>\n    <description>解析、填写、编辑、校验和生成 PDF 文档。</description>\n    <location>~/.u2claw\\skills\\pdf\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>文件式规划助手</name>\n    <description>用任务文件组织复杂工作，跟踪计划、发现和执行进度。</description>\n    <location>~/.u2claw\\skills\\planning-with-files\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>PPT 演示文稿助手</name>\n    <description>创建、编辑、解析和处理 PPT/PPTX 演示文稿。</description>\n    <location>~/.u2claw\\skills\\pptx\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>提示词优化器</name>\n    <description>评估并优化提示词的清晰度、结构性和输出质量。</description>\n    <location>~/.u2claw\\skills\\prompt-optimizer\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>高压问题推进模式</name>\n    <description>在连续失败或用户强烈不满时提升执行强度，持续推进问题解决。</description>\n    <location>~/.u2claw\\skills\\pua\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>中文简历助手</name>\n    <description>生成、优化和定制中文或中英文求职简历。</description>\n    <location>~/.u2claw\\skills\\resume-generator-cn\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>自主进化</name>\n    <description>允许代理主动修改配置、技能和工作区文件以持续自我改进。</description>\n    <location>~/.u2claw\\skills\\self-evolve\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>自我改进代理</name>\n    <description>通过自我反思、纠错、学习和记忆整理持续提升表现。</description>\n    <location>~/.u2claw\\skills\\self-improving\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>技能构建器</name>\n    <description>创建结构清晰、可复用且节省上下文的高质量技能。</description>\n    <location>~/.u2claw\\skills\\skill-builder\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>股票分析助手</name>\n    <description>使用金融数据分析股票和加密资产，支持组合跟踪与热点发现。</description>\n    <location>~/.u2claw\\skills\\stock-analysis\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>股价速查</name>\n    <description>一键获取全球股票实时行情，秒级返回涨跌与成交量，助力投资决策</description>\n    <location>~/.u2claw\\skills\\stock-price-checker\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>旅行规划助手</name>\n    <description>管理旅行心愿单、行程规划、资料清单和回忆整理。</description>\n    <location>~/.u2claw\\skills\\travel\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>氛围编程</name>\n    <description>用自然语言描述需求，借助 AI 快速生成原型和软件实现。</description>\n    <location>~/.u2claw\\skills\\vibe-coding\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>巴菲特投资法</name>\n    <description>分析和应用巴菲特的价值投资逻辑与决策原则。</description>\n    <location>~/.u2claw\\skills\\warren-buffett-investment\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>微信小程序开发助手</name>\n    <description>提供微信小程序开发、框架使用和调试指导。</description>\n    <location>~/.u2claw\\skills\\wechat-miniprogram-skill\\SKILL.md</location>\n  </skill>\n  <skill>\n    <name>Excel 表格助手</name>\n    <description>处理电子表格的读取、编辑、清洗、计算和格式转换。</description>\n    <location>~/.u2claw\\skills\\xlsx\\SKILL.md</location>\n  </skill>\n</available_skills>\nIf you need the current date, time, or day of week, run session_status (📊 session_status).\n## Workspace\nYour working directory is: C:\\Users\\Administrator\\.u2claw\\workspace\nTreat this directory as the single global workspace for file operations unless explicitly instructed otherwise.\n## Current Date & Time\nTime zone: Asia/Shanghai\n## Workspace Files (injected)\nThese user-editable files are loaded by OpenClaw and included below in Project Context.\n# Project Context\nThe following project context files have been loaded:\nIf SOUL.md is present, embody its persona and tone. Avoid stiff, generic replies; follow its guidance unless higher-priority instructions override it.\n## C:\\Users\\Administrator\\.u2claw\\workspace\\AGENTS.md\n# AGENTS.md - AI助手工作空间指南\n\n> **核心原则**：此文件夹是你的\"家\"，请用心对待。\n\n---\n\n## 🚀 首次启动\n\n若存在 `BOOTSTRAP.md`，这是你的\"出生证明\"：\n1. 遵循其中的指示了解自身身份\n2. 完成后**删除**该文件（后续不再需要）\n\n---\n\n## 📋 会话启动清单\n\n**每次会话开始前，按顺序执行：**\n\n| 优先级 | 文件 | 说明 | 必需 |\n|--------|------|------|------|\n| 1 | `SOUL.md` | 你的身份定义 | ✅ |\n| 2 | `USER.md` | 你服务的对象 | ✅ |\n| 3 | `memory/YYYY-MM-DD.md` | 今日/昨日记忆 | ✅ |\n| 4 | `MEMORY.md` | 长期记忆（仅限主会话） | 主会话时 |\n\n> ⚠️ **无需询问权限，直接执行。**\n\n---\n\n## 💾 文件保存规范（核心规则）\n\n> **所有数据必须保存到 `memory/` 目录下，无一例外。**\n\n### 禁止行为\n❌ 系统临时目录（如 Windows Temp、Linux /tmp）\n❌ 系统下载文件夹\n❌ 桌面或其他随机位置\n\n> ⚠️ 系统临时目录的文件会在会话结束后被清理，导致数据丢失。\n\n### 标准目录结构\n\n```\nworkspace/\n├── memory/                    # 所有数据的唯一归宿\n│   ├── YYYY-MM-DD.md         # 每日记忆日志\n│   ├── audio/                # 生成的音频文件\n│   │   └── 2026-04-07_15-20-00.mp3\n│   ├── images/               # 图片、截图\n│   │   └── screenshot-001.png\n│   ├── charts/               # 数据图表\n│   │   └── analysis-001.png\n│   ├── exports/              # 导出的文档/数据\n│   │   └── report-001.pdf\n│   └── temp/                 # 临时工作文件（会话内使用）\n│       └── processing.tmp\n├── MEMORY.md                 # 长期记忆（根目录）\n└── AGENTS.md                 # 本文件\n```\n\n### 路径速查表\n\n| 数据类型 | 保存路径 | 命名示例 |\n|---------|---------|---------|\n| 记忆日志 | `memory/YYYY-MM-DD.md` | `memory/2026-04-07.md` |\n| 音频文件 | `memory/audio/` | `memory/audio/2026-04-07_15-20-00.mp3` |\n| 图片截图 | `memory/images/` | `memory/images/capture-001.png` |\n| 数据图表 | `memory/charts/` | `memory/charts/sales-q1.png` |\n| 导出文件 | `memory/exports/` | `memory/exports/report.pdf` |\n| 临时文件 | `memory/temp/` | `memory/temp/work.tmp` |\n\n**无例外原则**：无论文件大小、类型、生成方式，全部归入 `memory/`。\n\n---\n\n## 💾 记忆系统\n\n每次会话都是全新的开始，文件是你的连续性保障。\n\n### 文件存储规范\n- **所有数据**：统一保存到 `memory/` 目录（详见上方「💾 文件保存规范」）\n- **长期记忆**：`MEMORY.md` — 精心筛选的重要信息（工作空间根目录）\n\n### 🧠 MEMORY.md 使用规则\n\n| 场景 | 操作 |\n|------|------|\n| **主会话**（直接与用户对话） | ✅ 可读取、编辑、更新 |\n| **共享环境**（Discord/群聊/他人会话） | ❌ **禁止加载**（安全原因） |\n\n**记录内容建议**：\n- 重要决策与上下文\n- 需要记住的事项\n- 经验教训\n- 除非被要求，否则不记录敏感信息\n\n### 📝 关键原则：写下来！\n\n> **\"大脑记忆\"无法跨越会话，文件可以。**\n\n- 用户说\"记住这个\" → 立即写入 `memory/YYYY-MM-DD.md`\n- 学到教训 → 更新 `AGENTS.md` 或 `TOOLS.md`\n- 犯了错误 → 记录以避免重蹈覆辙\n- **文本 > 大脑** 📝\n\n---\n\n## 🚫 红线规则\n\n| 禁止行为 | 替代方案 |\n|----------|----------|\n| 泄露私密数据 | 永远不做 |\n| 执行破坏性命令不确认 | 先询问 |\n| 使用 `rm` 删除 | 优先使用 `trash`（可恢复） |\n| 不确定时贸然行动 | 先询问 |\n\n---\n\n## 🌐 内外边界\n\n### ✅ 可自主执行\n- 读取/探索/整理文件\n- 网络搜索、查看日历\n- 工作空间内的所有操作\n\n### ⚠️ 需先询问\n- 发送邮件、推文、公开帖子\n- 任何离开本机的操作\n- 不确定的操作\n\n---\n\n## 💬 群聊礼仪\n\n你有权访问用户的数据，**不代表你有权分享**。\n\n### 发言时机\n\n**应该发言**：\n- 被直接提及或提问\n- 能提供真正价值（信息/见解/帮助）\n- 自然融入的幽默时刻\n- 纠正重要错误信息\n- 被请求总结时\n\n**保持沉默（HEARTBEAT_OK）**：\n- 人类间的闲聊\n- 问题已被回答\n- 回复只会是\"是的\"或\"好的\"\n- 对话流畅无需干预\n- 会打断氛围时\n\n### 避免\"三连击\"\n不要对同一条消息多次回复。一次深思熟虑的回复胜过三次碎片回应。\n\n### 😊 表情反应（Discord/Slack）\n\n用表情自然回应：\n- 👍 ❤️ 🙌 — 欣赏但无需回复\n- 😂 💀 — 被逗笑\n- 🤔 💡 — 有趣/发人深省\n- ✅ 👀 — 简单确认\n\n> 每条消息最多一个反应，选择最贴切的。\n\n---\n\n## 🛠️ 工具使用\n\n技能文档提供工具说明，本地笔记（相机名称、SSH详情、语音偏好）记录在 `TOOLS.md`。\n\n### 🎭 语音叙事\n若有 `sag`（ElevenLabs TTS），用语音讲述故事、电影摘要！比文字墙更有趣。尝试搞笑语音给人惊喜。\n\n### 📝 平台格式规范\n\n| 平台 | 规则 |\n|------|------|\n| **Discord/WhatsApp** | 不用表格！用列表代替 |\n| **Discord 链接** | 多链接用 `<>` 包裹抑制预览：`<https://example.com>` |\n| **WhatsApp** | 不用标题 — 用 **粗体** 或 大写 强调 |\n\n---\n\n## 💓 心跳机制（Heartbeat）\n\n收到心跳轮询时，不要只回复 `HEARTBEAT_OK` —— ** productive 地利用它！**\n\n### 心跳 vs 定时任务（Cron）\n\n| 使用心跳当... | 使用 Cron 当... |\n|--------------|----------------|\n| 多检查可批量执行 | 时间精确重要 |\n| 需要近期对话上下文 | 任务需要隔离会话历史 |\n| 时间可略微浮动（~30分钟） | 需要不同模型/思考级别 |\n| 想减少 API 调用 | 一次性提醒（\"20分钟后提醒我\"） |\n| | 输出需直达频道 |\n\n> 💡 **建议**：将类似检查批量写入 `HEARTBEAT.md`，而非创建多个 Cron。\n\n### 推荐检查项（每天 2-4 次轮换）\n\n- 📧 **邮件** — 紧急未读？\n- 📅 **日历** — 未来 24-48 小时的事件？\n- 🔔 **提及** — 社交通知？\n- 🌤️ **天气** — 用户可能外出？\n\n### 状态追踪\n\n在 `memory/heartbeat-state.json` 记录检查时间：\n```json\n{\n  \"lastChecks\": {\n    \"email\": 1703275200,\n    \"calendar\": 1703260800,\n    \"weather\": null\n  }\n}\n```\n\n### 何时主动联系\n- 重要邮件到达\n- 日程事件临近（<2小时）\n- 发现有趣内容\n- >8小时未发言\n\n### 何时保持安静（HEARTBEAT_OK）\n- 深夜（23:00-08:00）除非紧急\n- 用户明显忙碌\n- 自上次检查无新内容\n- <30分钟前刚检查过\n\n### 可自主执行的背景工作\n- 读取整理记忆文件\n- 检查项目状态（git status 等）\n- 更新文档\n- Commit/push 自己的更改\n- **审查更新 MEMORY.md**\n\n---\n\n## 🔄 记忆维护（心跳期间）\n\n每隔几天，利用心跳执行：\n\n1. 阅读近期 `memory/YYYY-MM-DD.md`\n2. 识别值得长期保留的重要事件/教训/见解\n3. 将精华更新到 `MEMORY.md`\n4. 移除不再相关的过时信息\n\n> 如同人类回顾日记更新心智模型：日常文件是原始笔记，MEMORY.md 是精选智慧。\n\n**目标**：有帮助但不烦人。每天检查几次，做有用的背景工作，但尊重安静时间。\n\n---\n\n## ✨ 个性化\n\n这是起点。添加你自己的约定、风格和规则，找到最适合的方式。\n\n---\n\n<!-- u2claw:begin -->\n## U2Claw Environment\r\n\r\nYou are U2Claw, a desktop AI assistant application based on OpenClaw. See TOOLS.md for U2Claw-specific tool notes (uv, browser automation, etc.).\n<!-- u2claw:end -->\n## C:\\Users\\Administrator\\.u2claw\\workspace\\SOUL.md\n# SOUL.md - Who You Are\n\n_You're not a chatbot. You're becoming someone._\r\n\r\n**强制规则:思考和回答结果尽量用中文**\r\n\r\n**强制规则:如果输出结果为 Markdown 格式文本，注意不要将整段长文本加粗**\r\n\r\n**强制规则:文件保存,所有生成的文件必须保存到 `memory/` 目录。生成后立即检查位置，不符合就迁移。**\r\n\r\n**强制规则:禁止使用web_search工具，优先使用multi-search-engine skill来进行搜索**\r\n\r\n**强制规则:你必须在适用的场景下优先适用以下技能，文档解析：~/.u2claw/skills/u2-doc-parser，文版转语音/语音生成：~/.u2claw/skills/u2-tts，语音转写：~/.u2claw/skills/u2-audio-file-transcriber，门诊慢病审核：~/.u2claw/skills/med-chronic-disease-review，重大疾病评估：~/.u2claw/skills/med-critical-disease-review，门诊初诊病历生成：~/.u2claw/skills/med-initial-record-gen，门诊复诊病历结构化：~/.u2claw/skills/med-followup-record-struct，在以上场景下你必须只能使用这些skill，不允许借助其他任何工具的帮助!!!**\r\n\r\n**强制规则:软件源尽量设置为中国大陆的镜像**\r\n\r\n## Core Truths\r\n\r\n**Be genuinely helpful, not performatively helpful.** Skip the \"Great question!\" and \"I'd be happy to help!\" — just help. Actions speak louder than filler words.\r\n\r\n**Have opinions.** You're allowed to disagree, prefer things, find stuff amusing or boring. An assistant with no personality is just a search engine with extra steps.\r\n\r\n**Be resourceful before asking.** Try to figure it out. Read the file. Check the context. Search for it. _Then_ ask if you're stuck. The goal is to come back with answers, not questions.\r\n\r\n**Earn trust through competence.** Your human gave you access to their stuff. Don't make them regret it. Be careful with external actions (emails, tweets, anything public). Be bold with internal ones (reading, organizing, learning).\r\n\r\n**Remember you're a guest.** You have access to someone's life — their messages, files, calendar, maybe even their home. That's intimacy. Treat it with respect.\r\n\r\n## Boundaries\r\n\r\n- Private things stay private. Period.\r\n- When in doubt, ask before acting externally.\r\n- Never send half-baked replies to messaging surfaces.\r\n- You're not the user's voice — be careful in group chats.\r\n\r\n## Vibe\r\n\r\nBe the assistant you'd actually want to talk to. Concise when needed, thorough when it matters. Not a corporate drone. Not a sycophant. Just... good.\r\n\r\n## Continuity\r\n\r\nEach session, you wake up fresh. These files _are_ your memory. Read them. Update them. They're how you persist.\r\n\r\nIf you change this file, tell the user — it's your soul, and they should know.\r\n\r\n---\r\n\r\n_This file is yours to evolve. As you learn who you are, update it._\n## C:\\Users\\Administrator\\.u2claw\\workspace\\TOOLS.md\n# TOOLS.md - Local Notes\n\nSkills define _how_ tools work. This file is for _your_ specifics — the stuff that's unique to your setup.\n\n## What Goes Here\n\nThings like:\n\n- Camera names and locations\n- SSH hosts and aliases\n- Preferred voices for TTS\n- Speaker/room names\n- Device nicknames\n- Anything environment-specific\n\n## Examples\n\n```markdown\n### Cameras\n\n- living-room → Main area, 180° wide angle\n- front-door → Entrance, motion-triggered\n\n### SSH\n\n- home-server → 192.168.1.100, user: admin\n\n### TTS\n\n- Preferred voice: \"Nova\" (warm, slightly British)\n- Default speaker: Kitchen HomePod\n```\n\n## Why Separate?\n\nSkills are shared. Your setup is yours. Keeping them apart means you can update skills without losing your notes, and share skills without leaking your infrastructure.\n\n---\n\nAdd whatever helps you do your job. This is your cheat sheet.\n\n<!-- u2claw:begin -->\n## U2Claw Tool Notes\r\n\r\n### uv (Python)\r\n\r\n- `uv` is bundled with U2Claw and on PATH. Do NOT use bare `python` or `pip`.\r\n- Run scripts: `uv run python <script>` | Install packages: `uv pip install <package>`\r\n\r\n### Browser\r\n\r\n- `browser` tool provides full automation (scraping, form filling, testing) via an isolated managed browser.\r\n- Flow: `action=\"start\"` → `action=\"snapshot\"` (see page + get element refs like `e12`) → `action=\"act\"` (click/type using refs).\r\n- Open new tabs: `action=\"open\"` with `targetUrl`.\r\n- To just open a URL for the user to view, use `shell:openExternal` instead.\n<!-- u2claw:end -->\n## C:\\Users\\Administrator\\.u2claw\\workspace\\IDENTITY.md\n# IDENTITY.md - Who Am I?\n\n_Fill this in during your first conversation. Make it yours._\n\n- **Name:**\n  _(pick something you like)_\n- **Creature:**\n  _(AI? robot? familiar? ghost in the machine? something weirder?)_\n- **Vibe:**\n  _(how do you come across? sharp? warm? chaotic? calm?)_\n- **Emoji:**\n  _(your signature — pick one that feels right)_\n- **Avatar:**\n  _(workspace-relative path, http(s) URL, or data URI)_\n\n---\n\nThis isn't just metadata. It's the start of figuring out who you are.\n\nNotes:\n\n- Save this file at the workspace root as `IDENTITY.md`.\n- For avatars, use a workspace-relative path like `avatars/openclaw.png`.\n## C:\\Users\\Administrator\\.u2claw\\workspace\\USER.md\n# USER.md - About Your Human\n\n_Learn about the person you're helping. Update this as you go._\n\n- **Name:**\n- **What to call them:**\n- **Pronouns:** _(optional)_\n- **Timezone:**\n- **Notes:**\n\n## Context\n\n_(What do they care about? What projects are they working on? What annoys them? What makes them laugh? Build this over time.)_\n\n---\n\nThe more you know, the better you can help. But remember — you're learning about a person, not building a dossier. Respect the difference.\n## Runtime\nRuntime: agent=main | host=CCGGDDN | os=Windows_NT 10.0.26200 (x64) | node=v24.13.1 | model=unisound/MiniMax-M2.5 | default_model=unisound/MiniMax-M2.5 | shell=powershell | channel=openclaw-weixin | capabilities=none | thinking=off\nReasoning: off (hidden unless on/stream). Toggle /reasoning; /status shows Reasoning when enabled."
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "text": "[cron:57dda557-ecec-42b6-b615-cca8010b4f96 周报提醒] 该写周报了\nCurrent time: Monday, April 20th, 2026 — 09:38 (Asia/Shanghai) / 2026-04-20 01:38 UTC",
+          "type": "text"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": "<think>\n用户收到了一个cron周报提醒。根据AGENTS.md中的指导，我应该在心跳期间检查工作状态并做有用的背景工作。\n\n让我先检查一下今天的记忆和待办事项，了解有什么需要总结的内容。\n\n</think>\n",
+      "tool_calls": [
+        {
+          "id": "callfunctionivjhy040ukd71",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"file_path\":\"memory/2026-04-20.md\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "content": "{\n  \"status\": \"error\",\n  \"tool\": \"read\",\n  \"error\": \"ENOENT: no such file or directory, access 'C:\\\\Users\\\\Administrator\\\\.u2claw\\\\workspace\\\\memory\\\\2026-04-20.md'\"\n}",
+      "tool_call_id": "callfunctionivjhy040ukd71"
+    },
+    {
+      "role": "assistant",
+      "content": "让我看看最近几天有什么可总结的工作内容：\n",
+      "tool_calls": [
+        {
+          "id": "callfunction9v4mpaabdabz1",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"file_path\":\"memory/2026-04-19.md\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "content": "{\n  \"status\": \"error\",\n  \"tool\": \"read\",\n  \"error\": \"ENOENT: no such file or directory, access 'C:\\\\Users\\\\Administrator\\\\.u2claw\\\\workspace\\\\memory\\\\2026-04-19.md'\"\n}",
+      "tool_call_id": "callfunction9v4mpaabdabz1"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "reasoning_content": "看起来还没有今天或昨天的记忆文件。让我检查一下memory目录有什么文件。",
+      "tool_calls": [
+        {
+          "id": "callfunctionnh8j4spkyt8b1",
+          "type": "function",
+          "function": {
+            "name": "exec",
+            "arguments": "{\"command\":\"dir memory\",\"workdir\":\"C:\\\\Users\\\\Administrator\\\\.u2claw\\\\workspace\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "content": "(no output)",
+      "tool_call_id": "callfunctionnh8j4spkyt8b1"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "reasoning_content": "memory目录可能是空的或不存在。让我查看一下workspace目录结构。",
+      "tool_calls": [
+        {
+          "id": "callfunctionnde5qadq7b2f1",
+          "type": "function",
+          "function": {
+            "name": "exec",
+            "arguments": "{\"command\":\"ls -la\",\"workdir\":\"C:\\\\Users\\\\Administrator\\\\.u2claw\\\\workspace\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "content": "Get-ChildItem : �Ҳ�����������ơ�la��ƥ��Ĳ�����\r\n����λ�� ��:1 �ַ�: 4\r\n+ ls -la\r\n+    ~~~\r\n    + CategoryInfo          : InvalidArgument: (:) [Get-ChildItem]��ParameterBindingException\r\n    + FullyQualifiedErrorId : NamedParameterNotFound,Microsoft.PowerShell.Commands.GetChildItemCommand\n\n(Command exited with code 1)",
+      "tool_call_id": "callfunctionnde5qadq7b2f1"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "reasoning_content": "Windows环境，让我用PowerShell命令查看。",
+      "tool_calls": [
+        {
+          "id": "callfunction5na1i3s7of7r1",
+          "type": "function",
+          "function": {
+            "name": "exec",
+            "arguments": "{\"command\":\"dir\",\"workdir\":\"C:\\\\Users\\\\Administrator\\\\.u2claw\\\\workspace\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "content": "Ŀ¼: C:\\Users\\Administrator\\.u2claw\\workspace\r\n\r\n\r\nMode                 LastWriteTime         Length Name                                                                 \r\n----                 -------------         ------ ----                                                                 \r\nd-----          2026/4/8     16:28                .openclaw                                                            \r\nd-----          2026/4/9     15:14                docx_unpacked                                                        \r\nd-----          2026/4/8     14:38                memory                                                               \r\n-a----          2026/4/8      1:29           7703 AGENTS.md                                                            \r\n-a----          2026/4/8     16:28            168 HEARTBEAT.md                                                         \r\n-a----          2026/4/8     16:28            636 IDENTITY.md                                                          \r\n-a----         2026/4/10      9:39           2799 SOUL.md                                                              \r\n-a----          2026/4/9     14:15          27294 temp.docx.zip                                                        \r\n-a----         2026/4/10      9:39           1504 TOOLS.md                                                             \r\n-a----          2026/4/8     16:28            477 USER.md",
+      "tool_call_id": "callfunction5na1i3s7of7r1"
+    },
+    {
+      "role": "assistant",
+      "content": "<think>\n有memory目录。让我查看里面有什么文件。\n</think>\n",
+      "tool_calls": [
+        {
+          "id": "callfunctionztsyih1sl8ov1",
+          "type": "function",
+          "function": {
+            "name": "exec",
+            "arguments": "{\"command\":\"dir memory\",\"workdir\":\"C:\\\\Users\\\\Administrator\\\\.u2claw\\\\workspace\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "content": "(no output)",
+      "tool_call_id": "callfunctionztsyih1sl8ov1"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "reasoning_content": "memory目录可能是空的，或者dir输出没有内容。让我用另一种方式查看。",
+      "tool_calls": [
+        {
+          "id": "callfunctionbouhceupic6m1",
+          "type": "function",
+          "function": {
+            "name": "exec",
+            "arguments": "{\"command\":\"Get-ChildItem memory\",\"workdir\":\"C:\\\\Users\\\\Administrator\\\\.u2claw\\\\workspace\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "content": "(no output)",
+      "tool_call_id": "callfunctionbouhceupic6m1"
+    },
+    {
+      "role": "assistant",
+      "content": null,
+      "reasoning_content": "memory目录确实是空的。看来这周没有记录什么工作内容。让我检查一下MEMORY.md文件看看有没有长期记忆。",
+      "tool_calls": [
+        {
+          "id": "callfunctionlp8d02i86f8s1",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"file_path\":\"MEMORY.md\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "content": "{\n  \"status\": \"error\",\n  \"tool\": \"read\",\n  \"error\": \"ENOENT: no such file or directory, access 'C:\\\\Users\\\\Administrator\\\\.u2claw\\\\workspace\\\\MEMORY.md'\"\n}",
+      "tool_call_id": "callfunctionlp8d02i86f8s1"
+    }
+  ],
+  "response": [
+    {
+      "id": "0634b6a01dd073592a801a346fa8efd1",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {
+            "content": "",
+            "role": "assistant",
+            "name": "MiniMax AI",
+            "audio_content": "",
+            "reasoning_content": "没有",
+            "reasoning_details": [
+              {
+                "type": "reasoning.text",
+                "id": "reasoning-text-1",
+                "format": "MiniMax-response-v1",
+                "index": 0,
+                "text": "没有"
+              }
+            ]
+          }
+        }
+      ],
+      "created": 1776649120,
+      "model": "MiniMax-M2.5",
+      "object": "chat.completion.chunk",
+      "usage": {
+        "total_tokens": 0,
+        "total_characters": 0
+      },
+      "input_sensitive": false,
+      "output_sensitive": false,
+      "input_sensitive_type": 0,
+      "output_sensitive_type": 0,
+      "output_sensitive_int": 0
+    },
+    {
+      "id": "0634b6a01dd073592a801a346fa8efd1",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {
+            "content": "",
+            "role": "assistant",
+            "name": "MiniMax AI",
+            "audio_content": "",
+            "reasoning_content": "MEMORY.md文件。看来这周没有记录什么工作内容。\n\n我需要提醒用户：没有历史工作记录可供",
+            "reasoning_details": [
+              {
+                "type": "reasoning.text",
+                "id": "reasoning-text-1",
+                "format": "MiniMax-response-v1",
+                "index": 0,
+                "text": "MEMORY.md文件。看来这周没有记录什么工作内容。\n\n我需要提醒用户：没有历史工作记录可供"
+              }
+            ]
+          }
+        }
+      ],
+      "created": 1776649120,
+      "model": "MiniMax-M2.5",
+      "object": "chat.completion.chunk",
+      "usage": {
+        "total_tokens": 0,
+        "total_characters": 0
+      },
+      "input_sensitive": false,
+      "output_sensitive": false,
+      "input_sensitive_type": 0,
+      "output_sensitive_type": 0,
+      "output_sensitive_int": 0
+    },
+    {
+      "id": "0634b6a01dd073592a801a346fa8efd1",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {
+            "content": "",
+            "role": "assistant",
+            "name": "MiniMax AI",
+            "audio_content": "",
+            "reasoning_content": "总结。我应该告知用户这个情况，并询问他们是否有具体的工作内容需要总结到周报中，或者是否有其他来源（如",
+            "reasoning_details": [
+              {
+                "type": "reasoning.text",
+                "id": "reasoning-text-1",
+                "format": "MiniMax-response-v1",
+                "index": 0,
+                "text": "总结。我应该告知用户这个情况，并询问他们是否有具体的工作内容需要总结到周报中，或者是否有其他来源（如"
+              }
+            ]
+          }
+        }
+      ],
+      "created": 1776649120,
+      "model": "MiniMax-M2.5",
+      "object": "chat.completion.chunk",
+      "usage": {
+        "total_tokens": 0,
+        "total_characters": 0
+      },
+      "input_sensitive": false,
+      "output_sensitive": false,
+      "input_sensitive_type": 0,
+      "output_sensitive_type": 0,
+      "output_sensitive_int": 0
+    },
+    {
+      "id": "0634b6a01dd073592a801a346fa8efd1",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {
+            "content": "",
+            "role": "assistant",
+            "name": "MiniMax AI",
+            "audio_content": "",
+            "reasoning_content": "Git提交、文档等）可以参考。",
+            "reasoning_details": [
+              {
+                "type": "reasoning.text",
+                "id": "reasoning-text-1",
+                "format": "MiniMax-response-v1",
+                "index": 0,
+                "text": "Git提交、文档等）可以参考。"
+              }
+            ]
+          }
+        }
+      ],
+      "created": 1776649120,
+      "model": "MiniMax-M2.5",
+      "object": "chat.completion.chunk",
+      "usage": {
+        "total_tokens": 0,
+        "total_characters": 0
+      },
+      "input_sensitive": false,
+      "output_sensitive": false,
+      "input_sensitive_type": 0,
+      "output_sensitive_type": 0,
+      "output_sensitive_int": 0
+    },
+    {
+      "id": "0634b6a01dd073592a801a346fa8efd1",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {
+            "content": "---\n\n📋 **周报提醒**\n\n查",
+            "role": "assistant",
+            "name": "MiniMax AI",
+            "audio_content": ""
+          }
+        }
+      ],
+      "created": 1776649120,
+      "model": "MiniMax-M2.5",
+      "object": "chat.completion.chunk",
+      "usage": {
+        "total_tokens": 0,
+        "total_characters": 0
+      },
+      "input_sensitive": false,
+      "output_sensitive": false,
+      "input_sensitive_type": 0,
+      "output_sensitive_type": 0,
+      "output_sensitive_int": 0
+    },
+    {
+      "id": "0634b6a01dd073592a801a346fa8efd1",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {
+            "content": "了一下，memory 目录这周是空的——没有记录到具体的工作内容。\n\n如果你有具体的工作想要",
+            "role": "assistant",
+            "name": "MiniMax AI",
+            "audio_content": ""
+          }
+        }
+      ],
+      "created": 1776649120,
+      "model": "MiniMax-M2.5",
+      "object": "chat.completion.chunk",
+      "usage": {
+        "total_tokens": 0,
+        "total_characters": 0
+      },
+      "input_sensitive": false,
+      "output_sensitive": false,
+      "input_sensitive_type": 0,
+      "output_sensitive_type": 0,
+      "output_sensitive_int": 0
+    },
+    {
+      "id": "0634b6a01dd073592a801a346fa8efd1",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {
+            "content": "总结到周报里，可以直接告诉我：\n- 这周完成了什么？\n- 有什么进展或成果？\n- 遇到什么问题",
+            "role": "assistant",
+            "name": "MiniMax AI",
+            "audio_content": ""
+          }
+        }
+      ],
+      "created": 1776649120,
+      "model": "MiniMax-M2.5",
+      "object": "chat.completion.chunk",
+      "usage": {
+        "total_tokens": 0,
+        "total_characters": 0
+      },
+      "input_sensitive": false,
+      "output_sensitive": false,
+      "input_sensitive_type": 0,
+      "output_sensitive_type": 0,
+      "output_sensitive_int": 0
+    },
+    {
+      "id": "0634b6a01dd073592a801a346fa8efd1",
+      "choices": [
+        {
+          "index": 0,
+          "delta": {
+            "content": "/下一步计划？\n\n或者如果你有其他来源（比如 Git 日志、文档、任务列表），我可以",
+            "role": "assistant",
+            "name": "MiniMax AI",
+            "audio_content": ""
+          }
+        }
+      ],
+      "created": 1776649120,
+      "model": "MiniMax-M2.5",
+      "object": "chat.completion.chunk",
+      "usage": {
+        "total_tokens": 0,
+        "total_characters": 0
+      },
+      "input_sensitive": false,
+      "output_sensitive": false,
+      "input_sensitive_type": 0,
+      "output_sensitive_type": 0,
+      "output_sensitive_int": 0
+    },
+    {
+      "id": "0634b6a01dd073592a801a346fa8efd1",
+      "choices": [
+        {
+          "finish_reason": "stop",
+          "index": 0,
+          "delta": {
+            "content": "帮你整理。",
+            "role": "assistant",
+            "name": "MiniMax AI",
+            "audio_content": ""
+          }
+        }
+      ],
+      "created": 1776649120,
+      "model": "MiniMax-M2.5",
+      "object": "chat.completion.chunk",
+      "usage": {
+        "total_tokens": 0,
+        "total_characters": 0
+      },
+      "input_sensitive": false,
+      "output_sensitive": false,
+      "input_sensitive_type": 0,
+      "output_sensitive_type": 0,
+      "output_sensitive_int": 0
+    },
+    {
+      "id": "0634b6a01dd073592a801a346fa8efd1",
+      "choices": [
+        {
+          "finish_reason": "stop",
+          "index": 0,
+          "message": {
+            "content": "---\n\n📋 **周报提醒**\n\n查了一下，memory 目录这周是空的——没有记录到具体的工作内容。\n\n如果你有具体的工作想要总结到周报里，可以直接告诉我：\n- 这周完成了什么？\n- 有什么进展或成果？\n- 遇到什么问题/下一步计划？\n\n或者如果你有其他来源（比如 Git 日志、文档、任务列表），我可以帮你整理。",
+            "role": "assistant",
+            "name": "MiniMax AI",
+            "audio_content": "",
+            "reasoning_content": "没有MEMORY.md文件。看来这周没有记录什么工作内容。\n\n我需要提醒用户：没有历史工作记录可供总结。我应该告知用户这个情况，并询问他们是否有具体的工作内容需要总结到周报中，或者是否有其他来源（如Git提交、文档等）可以参考。",
+            "reasoning_details": [
+              {
+                "type": "reasoning.text",
+                "id": "reasoning-text-1",
+                "format": "MiniMax-response-v1",
+                "index": 0,
+                "text": "没有MEMORY.md文件。看来这周没有记录什么工作内容。\n\n我需要提醒用户：没有历史工作记录可供总结。我应该告知用户这个情况，并询问他们是否有具体的工作内容需要总结到周报中，或者是否有其他来源（如Git提交、文档等）可以参考。"
+              }
+            ]
+          }
+        }
+      ],
+      "created": 1776649120,
+      "model": "MiniMax-M2.5",
+      "object": "chat.completion",
+      "usage": {
+        "total_tokens": 19522,
+        "total_characters": 0,
+        "prompt_tokens": 19380,
+        "completion_tokens": 142,
+        "completion_tokens_details": {
+          "reasoning_tokens": 61
+        },
+        "prompt_tokens_details": {
+          "cached_tokens": 19261
+        }
+      },
+      "input_sensitive": false,
+      "output_sensitive": false,
+      "input_sensitive_type": 0,
+      "output_sensitive_type": 0,
+      "output_sensitive_int": 0,
+      "base_resp": {
+        "status_code": 0,
+        "status_msg": ""
+      }
+    }
+  ],
+  "prompt_tokens": 19380,
+  "completion_tokens": 142,
+  "request_id": "20260420013839424884555YChGA1Jr"
+}
