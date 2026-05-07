@@ -90,6 +90,63 @@ class TestU2ClawPayloadExtraction:
         fields = extract_import_fields_from_payload(rec)
         assert fields["message_count"] == 7  # 6 original + 1 reconstructed
 
+    def test_no_duplicate_assistant_when_tool_ending(self):
+        """Assistant with tool_calls followed by tool result must not duplicate.
+
+        Scenario: messages = [user, assistant(tool_calls), tool]
+        Response chunks reconstruct the SAME tool-calling assistant.
+        The dedup logic must detect this via matching tool_call IDs and
+        NOT append a duplicate assistant after the tool message.
+        """
+        payload = {
+            "messages": [
+                {"role": "system", "content": "You are helpful."},
+                {"role": "user", "content": [{"type": "text", "text": "search for cats"}]},
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {"id": "call_abc", "type": "function",
+                         "function": {"name": "search", "arguments": '{"q":"cats"}'}}
+                    ],
+                },
+                {"role": "tool", "content": "3 results found", "tool_call_id": "call_abc"},
+            ],
+            "response": [
+                {"choices": [{"delta": {"tool_calls": [
+                    {"index": 0, "id": "call_abc", "type": "function",
+                     "function": {"name": "search", "arguments": '{"q":"cats"}'}}
+                ]}}]},
+            ],
+        }
+        fields = extract_import_fields_from_payload(payload)
+        # Should be 4 messages (system, user, assistant, tool) — no duplicate
+        norm_msgs = fields["normalized_messages"]
+        assert len(norm_msgs) == 4, \
+            f"Expected 4 messages, got {len(norm_msgs)}: {[m['role'] for m in norm_msgs]}"
+        assert norm_msgs[-1]["role"] == "tool", \
+            f"Last message should be tool, got {norm_msgs[-1]['role']}"
+        # Verify the lone assistant has the correct tool_call
+        asst_count = sum(1 for m in norm_msgs if m["role"] == "assistant")
+        assert asst_count == 1, \
+            f"Should have exactly 1 assistant, got {asst_count}"
+
+    def test_no_duplicate_assistant_text_ending(self):
+        """Assistant with text content at end must not be duplicated."""
+        payload = {
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "hello"}]},
+                {"role": "assistant", "content": "Hi there! How can I help?"},
+            ],
+            "response": [
+                {"choices": [{"delta": {"content": "Hi there! How can I help?"}}]},
+            ],
+        }
+        fields = extract_import_fields_from_payload(payload)
+        norm_msgs = fields["normalized_messages"]
+        assert len(norm_msgs) == 2, \
+            f"Expected 2 messages, got {len(norm_msgs)}"
+
     def test_derived_fields(self):
         """Derived fields like num_turns, expected_judgment_count are computed."""
         rec = _load_fixture("sample_06_id7440.json")

@@ -535,6 +535,7 @@ class PipelineService:
                 run_id=run_id,
                 last_seen_at=finished_at,
                 processed_at=finished_at,
+                items_paths=[plan.source_path],
                 imported_samples=imported_count,
             )
             logger.info(

@@ -85,20 +85,36 @@ def reconstruct_final_assistant_message(
             if func.get("arguments"):
                 entry["function"]["arguments"] += func["arguments"]
 
-    # Assemble the result
+    # Assemble the result — only include keys with actual values so
+    # downstream consumers (e.g. message.get("tool_calls", [])) are not
+    # tripped up by None-valued keys.
     result: dict[str, Any] = {"role": "assistant"}
 
-    result["content"] = "".join(content_parts) or None
-    result["reasoning_content"] = "".join(reasoning_parts) or None
+    content = "".join(content_parts) or None
+    reasoning = "".join(reasoning_parts) or None
 
     sorted_calls = [
         tool_calls_by_index[i] for i in sorted(tool_calls_by_index)
     ]
-    result["tool_calls"] = sorted_calls or None
 
-    # Return None if EVERY field is empty (truly empty assistant contribution)
+    if content:
+        result["content"] = content
+    else:
+        result["content"] = None
+
+    if reasoning:
+        result["reasoning_content"] = reasoning
+    else:
+        result["reasoning_content"] = None
+
+    if sorted_calls:
+        result["tool_calls"] = sorted_calls
+    # else: omit "tool_calls" key entirely — many consumers use
+    #       .get("tool_calls", []) without guarding against None
+
+    # Return None if EVERY field is empty
     if not any(
-        (result["content"], result["reasoning_content"], result["tool_calls"])
+        (content, reasoning, sorted_calls)
     ):
         return None
 

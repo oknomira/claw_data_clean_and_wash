@@ -126,9 +126,18 @@ def extract_source_metadata_from_payload(data: dict[str, Any]) -> dict[str, Any]
             return value
         return None
 
+    timestamp_raw = first_non_empty(
+        data.get("timestamp"), data.get("created_at"), request.get("timestamp"),
+    )
+    # Normalise int timestamps (e.g. u2claw ``created_at``) to ISO strings so
+    # downstream validators expecting strings don't reject them.
+    if isinstance(timestamp_raw, (int, float)):
+        from datetime import datetime as dt, timezone
+        timestamp_raw = dt.fromtimestamp(timestamp_raw, tz=timezone.utc).isoformat()
+
     result = {
         "metadata": metadata,
-        "timestamp": first_non_empty(data.get("timestamp"), data.get("created_at"), request.get("timestamp")),
+        "timestamp": timestamp_raw,
         "model_requested": first_non_empty(body_json.get("model"), data.get("model"), data.get("model_name")),
         "user_agent": first_non_empty(data.get("user_agent"), request.get("user_agent"), request.get("userAgent")),
         "request_id": first_non_empty(data.get("request_id"), data.get("requestId"), request.get("request_id"), request.get("requestId")),
@@ -141,6 +150,21 @@ def extract_source_metadata_from_payload(data: dict[str, Any]) -> dict[str, Any]
     u2claw_record_id = first_non_empty(data.get("id"))
     if u2claw_record_id is not None:
         result["u2claw_id"] = u2claw_record_id
+
+    # u2claw response metadata (finish_reason + usage)
+    response = data.get("response")
+    if isinstance(response, list) and response:
+        from claw_data_filter.importers.u2claw_response import (
+            extract_finish_reason,
+            extract_usage,
+        )
+        fr = extract_finish_reason(response)
+        if fr is not None:
+            result["u2claw_finish_reason"] = fr
+        usage = extract_usage(response)
+        if usage is not None:
+            result["u2claw_usage"] = usage
+
     return {key: value for key, value in result.items() if value not in (None, {}, [])}
 
 
@@ -430,9 +454,19 @@ def _append_u2claw_final_assistant(
     Appends the reconstructed message to *messages* in-place if:
     - The payload carries a u2claw ``response`` field (list of streaming chunks).
     - The reconstruction produces a non-empty assistant message.
-    - The *messages* list does NOT already end with an assistant turn whose
-      text content matches the reconstructed content prefix (defensive
-      deduplication).
+    - The *messages* list does NOT already contain a matching assistant turn
+      (defensive deduplication — see below).
+
+    Deduplication strategy
+    ----------------------
+    u2claw conversations often end with either::
+
+        (a)  ... → assistant   ← last message IS assistant
+        (b)  ... → assistant(tool_calls) → tool  ← last message is tool
+
+    In case (a) we compare text content prefixes.  In case (b) we compare
+    tool-call IDs between the reconstructed assistant and the last assistant
+    already present in *messages* (which may be at position -2).
 
     This function is a no-op for non-u2claw payloads (no ``response`` field).
     """
@@ -448,20 +482,42 @@ def _append_u2claw_final_assistant(
     if reconstructed is None:
         return
 
-    # ── Defensive check: don't append if messages already contain a matching
-    #    final assistant turn ──
-    if messages and messages[-1].get("role") == "assistant":
-        existing_content = messages[-1].get("content")
-        new_content = reconstructed.get("content")
-        if isinstance(existing_content, str) and isinstance(new_content, str):
-            # Heuristic: check prefix match (first 120 chars) to avoid
-            # duplicating content that already exists in messages.
-            existing_prefix = existing_content.strip()[:120]
-            new_prefix = new_content.strip()[:120]
-            if existing_prefix and new_prefix and existing_prefix == new_prefix:
-                return
+    # ── Find the last assistant in messages (not necessarily at the end) ──
+    last_assistant: dict[str, Any] | None = None
+    for msg in reversed(messages):
+        if msg.get("role") == "assistant":
+            last_assistant = msg
+            break
+
+    if last_assistant is None:
+        messages.append(reconstructed)
+        return
+
+    # ── Case (b): tool-call-based dedup ──
+    recon_tc_ids = _tool_call_ids(reconstructed)
+    existing_tc_ids = _tool_call_ids(last_assistant)
+    if recon_tc_ids and existing_tc_ids and recon_tc_ids == existing_tc_ids:
+        return
+
+    # ── Case (a): text-content-based dedup ──
+    existing_content = last_assistant.get("content")
+    new_content = reconstructed.get("content")
+    if isinstance(existing_content, str) and isinstance(new_content, str):
+        existing_prefix = existing_content.strip()[:120]
+        new_prefix = new_content.strip()[:120]
+        if existing_prefix and new_prefix and existing_prefix == new_prefix:
+            return
 
     messages.append(reconstructed)
+
+
+def _tool_call_ids(assistant_msg: dict[str, Any]) -> tuple[str, ...]:
+    """Return a stable, sort-order-independent tuple of tool-call IDs."""
+    tool_calls = assistant_msg.get("tool_calls")
+    if not isinstance(tool_calls, list) or not tool_calls:
+        return ()
+    ids = [tc.get("id") for tc in tool_calls if tc.get("id")]
+    return tuple(sorted(ids))
 
 
 def extract_import_fields_from_payload(data: dict[str, Any]) -> dict[str, Any]:

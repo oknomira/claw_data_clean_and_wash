@@ -50,6 +50,8 @@ def _build_config(
     export_dir: Path,
     log_dir: Path,
     unisound_config_path: Path,
+    session_merge_enabled: bool = False,
+    round_feedback_enabled: bool = False,
 ) -> PipelineConfig:
     return PipelineConfig.model_validate(
         {
@@ -67,10 +69,10 @@ def _build_config(
                 "skip_errors": False,
             },
             "session_merge": {
-                "enabled": False,
+                "enabled": session_merge_enabled,
             },
             "round_feedback": {
-                "enabled": False,
+                "enabled": round_feedback_enabled,
                 "workers": 1,
                 "batch_size": 4,
             },
@@ -619,3 +621,152 @@ def test_pipeline_service_marks_file_failed_when_export_fails(tmp_path: Path, mo
         assert source_file_row == ("failed", "unisound export failed")
     finally:
         service.close()
+
+
+def test_pipeline_processes_jsonl_source(tmp_path: Path):
+    """Pipeline discovers and imports a bare .jsonl source file directly."""
+    source_dir = tmp_path / "source"
+    unpack_dir = tmp_path / "unpack"
+    work_dir = tmp_path / "work"
+    db_path = tmp_path / "db" / "pipeline.duckdb"
+    export_dir = tmp_path / "exports"
+    log_dir = tmp_path / "logs"
+    unisound_config_path = tmp_path / "unisound_config.json"
+
+    for path in (source_dir, unpack_dir, work_dir, export_dir, log_dir, db_path.parent):
+        path.mkdir(parents=True, exist_ok=True)
+    _write_unisound_config(unisound_config_path)
+
+    # Write a u2claw-format JSONL file with response chunks
+    jsonl_path = source_dir / "u2claw_data_2026-04-20_to_2026-04-21.jsonl"
+    sample = {
+        "id": 8001,
+        "user_id": 42,
+        "model_name": "test-model",
+        "created_at": "2026-04-20T01:00:47+00:00",
+        "messages": [
+            {"role": "system", "content": "You are helpful."},
+            {"role": "user", "content": [{"type": "text", "text": "hello"}]},
+        ],
+        "response": [
+            {
+                "choices": [{"delta": {"content": "Hi there!"}, "finish_reason": "stop"}],
+                "usage": {"total_tokens": 15},
+            },
+        ],
+    }
+    jsonl_path.write_text(json.dumps(sample, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    service = PipelineService(
+        _build_config(
+            source_dir=source_dir,
+            unpack_dir=unpack_dir,
+            work_dir=work_dir,
+            db_path=db_path,
+            export_dir=export_dir,
+            log_dir=log_dir,
+            unisound_config_path=unisound_config_path,
+            session_merge_enabled=False,
+            round_feedback_enabled=False,
+        )
+    )
+    try:
+        summary = service.run_once()
+
+        # Verify import
+        assert summary["imported_samples"] == 1
+        assert summary["processed_files"] == 1
+
+        # Verify state: JSONL source should have extracted_dir=NULL, items_paths=[source]
+        source_row = service.store.conn.execute(
+            "SELECT source_path, status, extracted_dir, items_paths, imported_samples "
+            "FROM pipeline_source_files WHERE source_name = ?",
+            [jsonl_path.name],
+        ).fetchone()
+        assert source_row is not None
+        assert source_row[1] == "exported"
+        assert source_row[2] is None  # extracted_dir is NULL for JSONL
+        items = json.loads(source_row[3])
+        assert len(items) == 1
+        assert items[0].endswith(".jsonl")
+
+        # Verify sample content
+        sample_row = service.store.conn.execute(
+            "SELECT message_count, normalized_messages_json, source_metadata_json "
+            "FROM samples LIMIT 1"
+        ).fetchone()
+        assert sample_row[0] == 3  # system + user + reconstructed assistant
+        msgs = json.loads(sample_row[1]) if isinstance(sample_row[1], str) else sample_row[1]
+        assert msgs[-1]["role"] == "assistant"
+        assert msgs[-1]["content"] == "Hi there!"
+
+        # Verify finish_reason in metadata
+        meta = json.loads(sample_row[2]) if isinstance(sample_row[2], str) else sample_row[2]
+        assert meta.get("u2claw_finish_reason") == "stop"
+        assert meta.get("u2claw_usage") == {"total_tokens": 15}
+
+    finally:
+        service.close()
+
+
+def test_jsonl_source_incremental_only_processes_new_files(tmp_path: Path):
+    """Second pipeline run on JSONL sources imports only newly added files."""
+    source_dir = tmp_path / "source"
+    unpack_dir = tmp_path / "unpack"
+    work_dir = tmp_path / "work"
+    db_path = tmp_path / "db" / "pipeline.duckdb"
+    export_dir = tmp_path / "exports"
+    log_dir = tmp_path / "logs"
+    unisound_config_path = tmp_path / "unisound_config.json"
+
+    for path in (source_dir, unpack_dir, work_dir, export_dir, log_dir, db_path.parent):
+        path.mkdir(parents=True, exist_ok=True)
+    _write_unisound_config(unisound_config_path)
+
+    def _write_jsonl(name: str, sample_id: int):
+        (source_dir / name).write_text(
+            json.dumps({
+                "id": sample_id, "user_id": 1, "model_name": "t",
+                "created_at": "2026-04-20T01:00:47+00:00",
+                "messages": [{"role": "user", "content": [{"type": "text", "text": "q"}]}],
+                "response": [
+                    {"choices": [{"delta": {"content": "a"}, "finish_reason": "stop"}]}
+                ],
+            }, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+
+    # First run: one file
+    _write_jsonl("day1.jsonl", 1001)
+    service = PipelineService(
+        _build_config(
+            source_dir=source_dir, unpack_dir=unpack_dir, work_dir=work_dir,
+            db_path=db_path, export_dir=export_dir, log_dir=log_dir,
+            unisound_config_path=unisound_config_path,
+            session_merge_enabled=False, round_feedback_enabled=False,
+        )
+    )
+    try:
+        s1 = service.run_once()
+        assert s1["imported_samples"] == 1
+        assert s1["processed_files"] == 1
+    finally:
+        service.close()
+
+    # Second run: add a new file
+    _write_jsonl("day2.jsonl", 1002)
+    service2 = PipelineService(
+        _build_config(
+            source_dir=source_dir, unpack_dir=unpack_dir, work_dir=work_dir,
+            db_path=db_path, export_dir=export_dir, log_dir=log_dir,
+            unisound_config_path=unisound_config_path,
+            session_merge_enabled=False, round_feedback_enabled=False,
+        )
+    )
+    try:
+        s2 = service2.run_once()
+        # Should only process the new file
+        assert s2["imported_samples"] == 1
+        assert s2["processed_files"] == 1
+    finally:
+        service2.close()

@@ -22,7 +22,7 @@ reconnect_every_chunks = 50
 skip_errors = true
 
 [session_merge]
-enabled = false
+enabled = true
 
 [round_feedback]
 enabled = false

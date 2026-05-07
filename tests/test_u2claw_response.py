@@ -49,8 +49,8 @@ class TestReconstructFinalAssistant:
             "role": "assistant",
             "content": "Hello world",
             "reasoning_content": None,
-            "tool_calls": None,
         }
+        assert "tool_calls" not in result
 
     def test_multiple_content_chunks_concatenated(self):
         chunks = [
