@@ -48,6 +48,7 @@ ARCHIVE_SUFFIXES = (
     ".gz",
 )
 SOURCE_ARCHIVE_SUFFIXES = tuple(suffix for suffix in ARCHIVE_SUFFIXES if suffix != ".gz")
+SOURCE_JSONL_SUFFIXES = (".jsonl",)
 
 
 @dataclass(slots=True)
@@ -57,13 +58,14 @@ class SourceFilePlan:
     size_bytes: int
     mtime_ns: int
     fingerprint: str
+    source_type: str = "archive"
 
 
 @dataclass(slots=True)
 class ProcessedFileResult:
     source_path: Path
     source_name: str
-    extracted_dir: Path
+    extracted_dir: Path | None
     items_paths: list[Path]
     imported_sample_uids: list[str]
     imported_count: int
@@ -295,6 +297,10 @@ class PipelineService:
             if not path.is_file() or not self._is_supported_source_archive(path):
                 continue
             stat = path.stat()
+            is_jsonl = any(
+                path.name.lower().endswith(suffix)
+                for suffix in SOURCE_JSONL_SUFFIXES
+            )
             fingerprint = self._fingerprint_file(path, stat.st_size, stat.st_mtime_ns)
             plans.append(
                 SourceFilePlan(
@@ -303,6 +309,7 @@ class PipelineService:
                     size_bytes=stat.st_size,
                     mtime_ns=stat.st_mtime_ns,
                     fingerprint=fingerprint,
+                    source_type="jsonl" if is_jsonl else "archive",
                 )
             )
 
@@ -354,6 +361,9 @@ class PipelineService:
         return f"{run_id}:{hashlib.sha1(str(source_path).encode('utf-8')).hexdigest()[:16]}"
 
     def _process_source_file(self, run_id: str, plan: SourceFilePlan) -> ProcessedFileResult | None:
+        if plan.source_type == "jsonl":
+            return self._process_jsonl_source(run_id, plan)
+
         run_file_id = self._run_file_id(run_id, plan.source_path)
         started_at = datetime.now()
         self._upsert_run_file(
@@ -439,6 +449,106 @@ class PipelineService:
                 items_paths=items_paths,
                 imported_sample_uids=imported_sample_uids,
                 imported_count=len(imported_sample_uids),
+            )
+        except Exception as exc:
+            finished_at = datetime.now()
+            self._upsert_run_file(
+                run_file_id=run_file_id,
+                run_id=run_id,
+                source_path=plan.source_path,
+                source_name=plan.source_name,
+                status="failed",
+                error_message=str(exc),
+                started_at=started_at,
+                finished_at=finished_at,
+            )
+            self._upsert_source_file(
+                plan=plan,
+                status="failed",
+                run_id=run_id,
+                last_seen_at=finished_at,
+                error_message=str(exc),
+            )
+            raise
+
+    def _process_jsonl_source(
+        self, run_id: str, plan: SourceFilePlan
+    ) -> ProcessedFileResult | None:
+        """Import a bare JSONL file directly (no tar extraction needed)."""
+        run_file_id = self._run_file_id(run_id, plan.source_path)
+        started_at = datetime.now()
+        self._upsert_run_file(
+            run_file_id=run_file_id,
+            run_id=run_id,
+            source_path=plan.source_path,
+            source_name=plan.source_name,
+            status="processing",
+            started_at=started_at,
+        )
+        self._upsert_source_file(
+            plan=plan, status="processing", run_id=run_id, last_seen_at=started_at,
+        )
+
+        try:
+            importer = JSONLImporter(self.config.paths.db_path)
+            try:
+                with plan.source_path.open("r", encoding="utf-8") as handle:
+                    import_summary = importer.import_lines_with_summary(
+                        handle,
+                        skip_errors=self.config.import_settings.skip_errors,
+                        workers=self.config.import_settings.workers,
+                        chunk_size=self.config.import_settings.chunk_size,
+                        max_pending_chunks=self.config.import_settings.max_pending_chunks,
+                        reconnect_every_chunks=self.config.import_settings.reconnect_every_chunks,
+                    )
+            finally:
+                importer.close()
+
+            imported_sample_uids = self._dedupe_keep_order(
+                import_summary.imported_sample_uids
+            )
+            if imported_sample_uids:
+                self.store.conn.executemany(
+                    "INSERT OR IGNORE INTO pipeline_run_samples "
+                    "(run_id, source_path, sample_uid) VALUES (?, ?, ?)",
+                    [
+                        (run_id, str(plan.source_path), sample_uid)
+                        for sample_uid in imported_sample_uids
+                    ],
+                )
+
+            finished_at = datetime.now()
+            imported_count = len(imported_sample_uids)
+            self._upsert_run_file(
+                run_file_id=run_file_id,
+                run_id=run_id,
+                source_path=plan.source_path,
+                source_name=plan.source_name,
+                status="imported",
+                imported_samples=imported_count,
+                started_at=started_at,
+                finished_at=finished_at,
+            )
+            self._upsert_source_file(
+                plan=plan,
+                status="imported",
+                run_id=run_id,
+                last_seen_at=finished_at,
+                processed_at=finished_at,
+                imported_samples=imported_count,
+            )
+            logger.info(
+                "Processed JSONL source: source=%s imported_samples=%s",
+                plan.source_path,
+                imported_count,
+            )
+            return ProcessedFileResult(
+                source_path=plan.source_path,
+                source_name=plan.source_name,
+                extracted_dir=None,
+                items_paths=[plan.source_path],
+                imported_sample_uids=imported_sample_uids,
+                imported_count=imported_count,
             )
         except Exception as exc:
             finished_at = datetime.now()
@@ -955,11 +1065,18 @@ class PipelineService:
         name = path.name.lower()
         if name.startswith("."):
             return False
-        return any(name.endswith(suffix) for suffix in SOURCE_ARCHIVE_SUFFIXES)
+        return (
+            any(name.endswith(suffix) for suffix in SOURCE_ARCHIVE_SUFFIXES)
+            or any(name.endswith(suffix) for suffix in SOURCE_JSONL_SUFFIXES)
+        )
 
     def _safe_file_stem(self, name: str) -> str:
         stem = name
-        for suffix in sorted(ARCHIVE_SUFFIXES, key=len, reverse=True):
+        all_suffixes = sorted(
+            (*ARCHIVE_SUFFIXES, *SOURCE_JSONL_SUFFIXES),
+            key=len, reverse=True,
+        )
+        for suffix in all_suffixes:
             if stem.lower().endswith(suffix):
                 stem = stem[: -len(suffix)]
                 break
