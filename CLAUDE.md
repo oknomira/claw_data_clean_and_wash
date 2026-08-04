@@ -53,6 +53,24 @@ DB_PATH=data.duckdb ./.venv/bin/streamlit run claw_data_filter/web/app.py --serv
 ./.venv/bin/python scripts/unisound_export.py convert --input data/exported_round_feedback.jsonl --output data/exported_unisound.jsonl --config configs/unisound_export.autoprocess.json --report data/exported_unisound.report.json
 ```
 
+# oss_loader（八月阶段：火山 TOS 数据接入）
+
+独立 CLI 工具（`oss-loader`），封装火山 TOS 访问 + 会话合并 + Unisound 输出。设计文档在 `docs/phase_august/`。
+
+```bash
+oss-loader config --ak <AK> --sk <SK>   # 凭据管理（~/.oss_loader/config，0600；env: TOS_AK/TOS_SK/TOS_ENDPOINT/TOS_BUCKET）
+oss-loader ls [-d] <前缀>                # 列举（目录模式 -d）
+oss-loader cat <对象> [--head|--pretty]  # 查看
+oss-loader download <前缀> --dest <dir>  # 并发下载 + checkpoint 断点续传（marker 在 work/download_checkpoints/）
+oss-loader sync --date YYYYMMDD          # 下载→重建→聚类合并→merged/<date>.jsonl
+```
+
+- 数据源：bucket `prod-chat-api-log`（外网端点 `tos-cn-shanghai.volces.com`；内网跨地域不可达，已放弃）。对象路径 `maas-api-llm/chat-api-log/<YYYYMMDD>/<user_id>/<trace_id>.json`。
+- 每个对象 = 一次 API 调用的完整日志：`request_param.messages`（完整累积上下文）+ `respose_content`（两种形态：u2 的流式 chunks 列表 / glm 的完整 chat.completion dict）+ 顶层 `model`/`code`/`trace_id`。
+- 核心模块：`oss_loader/merge.py`（parse_snapshot / SessionBuilder 前缀聚类 / merge_session thought 对齐 / to_unisound_record）。
+- 关键机制（实测）：快照 k 的输出 = 重建(k)，出现在快照 k+1 的 messages 追加位置；user_id 目录≠单会话（前缀聚类）；OpenClaw 心跳消息原地更新（比较时归一化时间戳）；纯工具轮输出为换行（比较 strip 后）。
+- 运行时目录（download/merged/archive/work/）已 gitignore。
+
 # 架构概览
 
 面向 agent 对话数据的清洗工具：导入 → 去重 → LLM 评分 → 筛选导出 → 下游格式转换。

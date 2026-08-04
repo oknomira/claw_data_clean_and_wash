@@ -162,6 +162,27 @@ def download(ctx, url, dest, workers, force, max_keys):
         sys.exit(1)
 
 
+# ── sync ─────────────────────────────────────────────────────────────
+
+
+@cli.command()
+@click.option("--date", "date_str", default=None, help="YYYYMMDD (default: today, UTC)")
+@click.option("--workers", default=16, show_default=True, help="Concurrent downloads")
+@click.option("--max-keys", type=int, default=0, help="Process at most N objects (0 = all)")
+@click.pass_context
+def sync(ctx, date_str, workers, max_keys):
+    """Download one day, merge sessions, write merged/<date>.jsonl."""
+    from oss_loader.sync import _default_date, sync_day
+
+    cfg = _require_config(ctx)
+    date_str = date_str or _default_date()
+    client = TosClient(cfg)
+    click.echo(f"Syncing {date_str} ...")
+    summary = sync_day(client, cfg, date_str, workers=workers, max_keys=max_keys)
+    for key, value in sorted(summary.items()):
+        click.echo(f"  {key} = {value}")
+
+
 # ── helpers ──────────────────────────────────────────────────────────
 
 

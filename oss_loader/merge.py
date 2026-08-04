@@ -1,0 +1,485 @@
+"""Session merge for chat-api-log snapshots → Unisound-format records.
+
+Verified data facts (2026-08-04):
+- One snapshot = one API call log: request_param.messages (full cumulative
+  context) + respose_content (OpenAI streaming chunks of THIS request's
+  final output only; reasoning arrives as delta.reasoning_content).
+- The output of snapshot k (rebuilt from its respose_content) appears in
+  snapshot k+1's messages, appended right after len(messages[k]) — so text
+  matching can align each rebuilt (answer, thought) to its assistant turn.
+- A user_id directory may hold several independent session chains; cluster
+  by message-prefix matching, not by directory.
+
+Merge strategy:
+- Session = latest snapshot's messages (full conversation) + the latest
+  rebuilt output (the final assistant turn, which is not yet in messages).
+- thought per assistant turn comes from rebuilding each snapshot and
+  aligning its answer text into the final messages.
+- model per turn = the snapshot's top-level model.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Iterable
+
+from claw_data_filter.importers.u2claw_response import (
+    extract_finish_reason,
+    reconstruct_final_assistant_message,
+)
+
+logger = logging.getLogger(__name__)
+
+# Unisound output identity (per grill decisions, 2026-08-04)
+DOMAIN = "general"
+TASK_DESCRIBE = "api_log"
+DATA_SOURCE = "maas_service"
+
+
+@dataclass(slots=True)
+class RebuiltTurn:
+    """This snapshot's own output (the final assistant turn of its request)."""
+
+    answer: str = ""
+    thought: str = ""
+    tool_calls: list[dict[str, Any]] = field(default_factory=list)
+    finish_reason: str | None = None
+
+
+@dataclass(slots=True)
+class Snapshot:
+    """One chat-api-log snapshot (one API call log)."""
+
+    key: str
+    user_id: str
+    trace_id: str
+    model: str
+    request_time: str | None
+    code: int = 0
+    messages: list[dict[str, Any]] = field(default_factory=list)
+    tools: list[dict[str, Any]] = field(default_factory=list)
+    rebuilt: RebuiltTurn | None = None
+    system_prompt: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.code == 0
+
+
+def parse_snapshot(key: str, payload: dict[str, Any]) -> Snapshot:
+    """Parse one log JSON into a Snapshot with its output rebuilt.
+
+    respose_content comes in two shapes (observed 2026-08-04):
+    - list of OpenAI streaming chunks (chat.completion.chunk, e.g. u2)
+    - a full non-streamed chat.completion dict (e.g. glm-5.2)
+    """
+    request_param = payload.get("request_param") or {}
+    messages = request_param.get("messages") or []
+    tools = request_param.get("tools") or []
+    rebuilt = _rebuild_output(payload.get("respose_content"))
+    system_text = ""
+    for msg in messages:
+        if msg.get("role") in ("system", "developer"):
+            text = _extract_text(msg.get("content"))
+            if text:
+                system_text = text
+            break
+    return Snapshot(
+        key=key,
+        user_id=str(payload.get("user_id") or ""),
+        trace_id=str(payload.get("trace_id") or ""),
+        model=str(payload.get("model") or ""),
+        request_time=str(payload.get("request_time") or ""),
+        code=int(payload.get("code") or 0),
+        messages=messages,
+        tools=tools,
+        rebuilt=rebuilt,
+        system_prompt=system_text,
+    )
+
+
+def _rebuild_output(respose: Any) -> RebuiltTurn | None:
+    """Rebuild the final assistant turn from either response shape."""
+    if isinstance(respose, list) and respose:
+        rec = reconstruct_final_assistant_message(respose)
+        if rec is None:
+            return None
+        return RebuiltTurn(
+            answer=rec.get("content") or "",
+            thought=rec.get("reasoning_content") or "",
+            tool_calls=rec.get("tool_calls") or [],
+            finish_reason=extract_finish_reason(respose),
+        )
+    if isinstance(respose, dict):
+        choices = respose.get("choices") or []
+        if not choices:
+            return None
+        message = (choices[0] or {}).get("message") or {}
+        if not isinstance(message, dict):
+            return None
+        return RebuiltTurn(
+            answer=_extract_text(message.get("content")),
+            thought=_extract_text(message.get("reasoning_content")),
+            tool_calls=message.get("tool_calls") or [],
+            finish_reason=(choices[0] or {}).get("finish_reason"),
+        )
+    return None
+
+
+def _extract_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, dict):
+                if part.get("type") == "text":
+                    parts.append(part.get("text", ""))
+                elif part.get("type") == "image_url":
+                    parts.append("[image]")
+        return "".join(parts)
+    return str(content) if content else ""
+
+
+# ── clustering by message prefix ─────────────────────────────────────
+
+
+class SessionBuilder:
+    """Accumulate snapshots into sessions by (user_id, message prefix)."""
+
+    def __init__(self) -> None:
+        self._sessions: dict[str, list[Snapshot]] = {}
+        self._order: list[str] = []
+
+    def add(self, snapshot: Snapshot) -> None:
+        """Route a snapshot into its session chain (or start a new one)."""
+        # New snapshot's full messages must prefix-match an existing chain's
+        # representative messages; compare against the LAST snapshot of each
+        # candidate chain for this user.
+        candidates = [
+            key for key in self._order if self._sessions[key][-1].user_id == snapshot.user_id
+        ]
+        best: str | None = None
+        best_cover = -1
+        for key in candidates:
+            last = self._sessions[key][-1]
+            cover = _prefix_cover(last.messages, snapshot.messages)
+            # Strict containment: snapshots are cumulative contexts, so a new
+            # snapshot must fully contain the chain's latest context to join
+            # it. Mere shared prefixes (e.g. only the system prompt) do not
+            # cluster — independent requests share the system template.
+            if cover >= min(len(last.messages), len(snapshot.messages)) and cover > 0:
+                if cover > best_cover:
+                    best_cover = cover
+                    best = key
+        if best is not None:
+            self._sessions[best].append(snapshot)
+        else:
+            key = f"{snapshot.user_id}:{len(self._order)}"
+            self._sessions[key] = [snapshot]
+            self._order.append(key)
+
+    def sessions(self) -> Iterable[list[Snapshot]]:
+        for key in self._order:
+            yield self._sessions[key]
+
+
+def _prefix_cover(a: list[dict[str, Any]], b: list[dict[str, Any]]) -> int:
+    """Count of leading messages identical between a and b.
+
+    OpenClaw scheduled-task messages (e.g. '[Tue 07:50 GMT+8] [OpenClaw
+    heartbeat poll]') carry a timestamp and are rewritten in place on every
+    poll, so they are normalized before comparison — otherwise heartbeat
+    intervals would break otherwise-continuous chains.
+    """
+    n = 0
+    for x, y in zip(a, b):
+        if _compare_key(x) != _compare_key(y):
+            break
+        n += 1
+    return n
+
+
+_TIMESTAMPED_TASK = re.compile(r"^\[[^\]]*\] \[OpenClaw ")
+
+
+def _compare_key(message: dict[str, Any]) -> tuple:
+    if message.get("role") == "user":
+        content = message.get("content")
+        if isinstance(content, str) and _TIMESTAMPED_TASK.match(content):
+            # Normalize '[<ts>] [OpenClaw xxx ...]' → '[OpenClaw xxx ...]'
+            return ("user", _TIMESTAMPED_TASK.sub("[OpenClaw ", content))
+    return (message.get("role"), message.get("content"))
+
+
+# ── session → Unisound record ────────────────────────────────────────
+
+
+@dataclass(slots=True)
+class MergedSession:
+    """Final merged session ready for Unisound serialization."""
+
+    user_id: str
+    trace_ids: list[str]
+    models: list[str]
+    system_prompt: str
+    tools: list[dict[str, Any]]
+    messages: list[dict[str, Any]]  # final conversation (may include the rebuilt last turn)
+    thought_by_index: dict[int, str]
+    model_by_index: dict[int, str]
+    snapshot_count: int
+    failed_snapshots: int
+
+    @property
+    def session_id(self) -> str:
+        return self.trace_ids[0] if self.trace_ids else self.user_id
+
+    @property
+    def final_model(self) -> str:
+        return self.models[-1] if self.models else ""
+
+
+def merge_session(snapshots: list[Snapshot]) -> MergedSession:
+    """Merge one session chain into its final conversation + thought map.
+
+    Assumes snapshots are already sorted by request time (caller's duty).
+    """
+    ok_snapshots = [s for s in snapshots if s.ok]
+    if not ok_snapshots:
+        ok_snapshots = snapshots
+    latest = ok_snapshots[-1]
+    messages = [dict(m) for m in latest.messages]
+    thought_by_index: dict[int, str] = {}
+    model_by_index: dict[int, str] = {}
+
+    # Align each snapshot's rebuilt output into the final messages.
+    for snap in ok_snapshots:
+        if snap.rebuilt is None:
+            continue
+        idx = _find_assistant_index(messages, snap.rebuilt.answer, start=len(snap.messages))
+        if idx is not None:
+            thought_by_index[idx] = snap.rebuilt.thought
+            model_by_index[idx] = snap.model
+        else:
+            # Output not present (e.g. latest snapshot's own output).
+            pass
+    # Append the latest rebuilt output as the final assistant turn if it is
+    # not already present in the conversation (answer empty but tool_calls
+    # present still counts as a turn).
+    last_rebuilt = latest.rebuilt
+    if last_rebuilt is not None and (last_rebuilt.answer.strip() or last_rebuilt.tool_calls):
+        idx = _find_assistant_index(messages, last_rebuilt.answer)
+        if idx is None:
+            messages.append(
+                {"role": "assistant", "content": last_rebuilt.answer, "tool_calls": last_rebuilt.tool_calls}
+            )
+            thought_by_index[len(messages) - 1] = last_rebuilt.thought
+            model_by_index[len(messages) - 1] = latest.model
+
+    models = [s.model for s in ok_snapshots if s.model]
+    return MergedSession(
+        user_id=latest.user_id,
+        trace_ids=[s.trace_id for s in ok_snapshots if s.trace_id],
+        models=models,
+        system_prompt=latest.system_prompt,
+        tools=latest.tools,
+        messages=messages,
+        thought_by_index=thought_by_index,
+        model_by_index=model_by_index,
+        snapshot_count=len(snapshots),
+        failed_snapshots=len(snapshots) - len(ok_snapshots),
+    )
+
+
+def _find_assistant_index(
+    messages: list[dict[str, Any]], answer: str, start: int = 0
+) -> int | None:
+    """Locate the assistant message whose content equals answer (or prefix).
+
+    Answers are compared whitespace-stripped: pure tool-call turns rebuild as
+    '\\n\\n\\n' while the message content is '' (observed for finish_reason
+    = tool_calls), and short answers may carry stray newlines.
+    """
+    probe = (answer or "").strip()
+    if not probe:
+        return None
+    for i in range(max(0, start), len(messages)):
+        m = messages[i]
+        if m.get("role") != "assistant":
+            continue
+        content = (m.get("content") or "").strip()
+        if content == probe:
+            return i
+    # prefix fallback for long answers
+    short = probe[:120]
+    for i in range(max(0, start), len(messages)):
+        m = messages[i]
+        if m.get("role") != "assistant":
+            continue
+        content = (m.get("content") or "").strip()
+        if content[:120] == short:
+            return i
+    return None
+
+
+# ── Unisound serialization (v260804) ─────────────────────────────────
+
+
+def to_unisound_record(session: MergedSession) -> dict[str, Any]:
+    """Serialize a merged session into one Unisound-format record."""
+    dialog = _build_dialog(session)
+    query_text = ""
+    for m in reversed(session.messages):
+        if m.get("role") == "user":
+            query_text = _extract_text(m.get("content"))
+            break
+    task_describe = TASK_DESCRIBE
+    if _looks_english(query_text):
+        task_describe = f"{TASK_DESCRIBE}-en"
+    final_model = session.final_model or "Assistant"
+    return {
+        "id": session.session_id,
+        "domain": DOMAIN,
+        "task_describe": task_describe,
+        "data_source": DATA_SOURCE,
+        "Chosen": final_model,
+        "Rejected": final_model,
+        "system_prompt": session.system_prompt,
+        "tools": _convert_tools(session.tools),
+        "dialog": dialog,
+        "ext": {
+            "user_id": session.user_id,
+            "trace_ids": session.trace_ids,
+            "snapshot_count": session.snapshot_count,
+            "failed_snapshots": session.failed_snapshots,
+        },
+    }
+
+
+def _build_dialog(session: MergedSession) -> list[dict[str, Any]]:
+    """Convert the final message sequence into Unisound dialog turns.
+
+    Anchoring: a user/tool message opens a turn; the following assistant
+    message fills it (matching existing unisound_export logic).
+    """
+    turns: list[dict[str, Any]] = []
+    pending_anchor: dict[str, Any] | None = None
+    reusable_anchor: dict[str, Any] | None = None
+
+    for index, message in enumerate(session.messages):
+        role = message.get("role")
+        if role in ("system", "developer"):
+            continue
+        if role == "user":
+            pending_anchor = {"kind": "User", "User": _extract_text(message.get("content"))}
+            reusable_anchor = pending_anchor
+            continue
+        if role == "tool":
+            content = _extract_text(message.get("content"))
+            if pending_anchor and pending_anchor["kind"] == "Tool":
+                pending_anchor["Tool"].append(content)
+            else:
+                pending_anchor = {"kind": "Tool", "Tool": [content]}
+            reusable_anchor = pending_anchor
+            continue
+        if role != "assistant":
+            continue
+
+        anchor = pending_anchor or reusable_anchor
+        if anchor is None:
+            anchor = {"kind": "User", "User": ""}
+        assistant = {
+            "thought": session.thought_by_index.get(index, ""),
+            "answer": _extract_text(message.get("content")),
+            "model": session.model_by_index.get(index, ""),
+            "reasoning_effort": "",
+        }
+        tool_calls = message.get("tool_calls") or []
+        if tool_calls:
+            assistant["tool_calls"] = _convert_tool_calls(tool_calls)
+        turn: dict[str, Any] = {"turn_id": len(turns) + 1, "loss": True}
+        if anchor["kind"] == "User":
+            turn["User"] = anchor.get("User", "")
+        else:
+            turn["Tool"] = anchor.get("Tool", [])
+        turn["Assistant"] = assistant
+        turns.append(turn)
+        pending_anchor = None
+        reusable_anchor = anchor
+
+    if not turns:
+        # Degenerate session: rebuild a minimal turn from the final answer.
+        last = session.messages[-1] if session.messages else {}
+        if last.get("role") == "assistant":
+            turns.append(
+                {
+                    "turn_id": 1,
+                    "loss": True,
+                    "User": "",
+                    "Assistant": {
+                        "thought": session.thought_by_index.get(len(session.messages) - 1, ""),
+                        "answer": _extract_text(last.get("content")),
+                        "model": session.model_by_index.get(len(session.messages) - 1, ""),
+                        "reasoning_effort": "",
+                    },
+                }
+            )
+    return turns
+
+
+def _convert_tool_calls(tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """OpenAI tool_calls → Unisound {"type": "function", "function": {...}}.
+
+    Unisound requires arguments as an OBJECT (v260804); OpenAI keeps it as a
+    JSON string.
+    """
+    result = []
+    for tc in tool_calls:
+        fn = tc.get("function") or {}
+        arguments = fn.get("arguments") or {}
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except json.JSONDecodeError:
+                arguments = {}
+        result.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": fn.get("name") or "",
+                    "arguments": arguments,
+                },
+            }
+        )
+    return result
+
+
+def _convert_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """request_param.tools (OpenAI format) → Unisound {name, parameters} list."""
+    result = []
+    for tool in tools:
+        fn = tool.get("function") or {}
+        name = fn.get("name")
+        if not name:
+            continue
+        parameters = fn.get("parameters") or {}
+        if isinstance(parameters, str):
+            try:
+                parameters = json.loads(parameters)
+            except json.JSONDecodeError:
+                parameters = {}
+        result.append({"name": name, "parameters": parameters})
+    return result
+
+
+def _looks_english(text: str) -> bool:
+    """Heuristic: mostly ASCII letters (used for the -en task_describe suffix)."""
+    letters = [ch for ch in text if ch.isalpha()]
+    if not letters:
+        return False
+    ascii_letters = sum(1 for ch in letters if ord(ch) < 128)
+    return ascii_letters / len(letters) >= 0.7
