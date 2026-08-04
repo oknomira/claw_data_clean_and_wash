@@ -1,6 +1,6 @@
-
-创建： 李雪，最新修改于： 四月 16, 2026
-
+转至元数据结尾
+创建： 刘畅，最新修改： 李雪 不到1分钟以前
+转至元数据起始
 数据标准格式说明
 除必备字段外，尽可能多的保留原数据集的信息，便于后续做验证、分类等
 
@@ -9,6 +9,7 @@
 _id 或 id ： 唯一标识，如果是已经入库的数据，一定有 _id，否则必须有id，如果原始数据集中有id，应该 id = 源数据集中的id，便于溯源
 domain ：目前和task_describe结合作为数据采样的依据，主要分为5大类：单轮、多轮、英文、合规、重点能力（专门为某种能力做的数据收集，单独标识，便于采样）
 重点能力取值见03-数据类别规范，如：Math、Code、STEM、Logic、CodingAgent、TerminalAgent、SearchAgent、GeneralAgent
+特别的，当数据来自某个测试集时，作为一种特殊domain，记为“Other”
 task_describe ： 每个数据集的英文名称（见名知意），每个来源唯一，和domain一起作为采样依据，可参考：UniData.SFT.200w.240415.v-exp-50w 进一步理解domain和task_describe
 task_descibe区分中英文，若query为英文，则taskdescribe增加“-en”后缀
 增加后缀是为了从数据库中采样时，确定中英文比例
@@ -16,7 +17,10 @@ task_descibe区分中英文，若query为英文，则taskdescribe增加“-en”
 如果是一个大数据集中，综合了不同来源数据，可以按照 数据集名称_数据来源， 如：tulu2_lima (来自tulu2数据合集中的lima数据集)
 内部数据以 Unisound_ 开头，如: Unisound_compound_instruction (云知声自构建复杂指令)
 data_source ： 来自开源数据集的具体描述，无具体要求，但尽可能的不丢失原始数据描述信息
-Chosen ：必须，且不为空，标识 dailog 中更好的答案所在的 key 名，同一模型key名统一
+Chosen ：必须，字典，且不为空，标识 dailog 中不同Effort对应的更好的答案所在的 key 名，同一模型key名统一
+取值：
+'none' | 'low' | 'high' | 'max'             ←  本版本新增规范
+
 已有key名：Assistant、GPT35、Qwen1.5-14B-Chat、Qwen_72B、Qwen1.5-72B、GPT4（历史不确定哪个接口生成的数据）、Uni_Gen、UniGPT2.08.01.00.240315、azure-gpt4-1106-turbo-preview-batch azure-gpt4-32k-batch、azure-gpt4-8k-batch
 开源数据集中的答案，采用回复模型名标记，无法确定回复模型时用Assistant标识，其他key名用于我们自己生成的答案，采用我们内部模型生成的答案，用完整模型名称标识
 Chosen 的值必须在dialog[-1]中出现
@@ -25,11 +29,36 @@ Rejected ：必须，且不为空，标识 dailog 中稍差的答案所在的 ke
 Rejected 的值必须在dialog[-1]中出现
 system_prompt
 系统提示
+对于agentic轨迹数据，如果系统提示中有工具列表，统一做如下处理
+将工具列表抽取出来转成字典列表放到tools
+如果系统提示中有对模型行为的约束则保留这部分内容
+如果只是工具和通用标准格式（非特殊格式）的简单说明则设为空
 tools
 工具说明，主要应用于Agentic数据的系统提示拼接
+有些数据中工具字典会在function字段中，直接以{"name": "", "parameters": {}}作为列表元素（name和parameters为必须字段，其他字段如description等有的话最好，没有也没事）
+
 dialog：列表的长度，代表了真实交互轮数
 最后一轮：User、Chosen对应的key、Rejected对应的key
+区分不同Reasoning_Effort，Chosen采用模型名，最后一轮数据对应的Resoning_Effort命名为：ModelName@none、ModelName@low、ModelName@high、ModelName@max                    ←  本版本新增规范
 前n-1轮：User/Tool、Assistant
+Tool：字符串列表，如果工具的返回结果是一个json且有content字段，则抽取出content的内容
+Assistant
+"thought": "",
+
+ "answer": "", 
+
+ "model": "", //记录这一轮调用使用的具体模型                    ←  本版本新增字段，兼容Econ模式，主要用于log数据，原SFT数据不必记录该字段
+
+ "reasoning_effort": "", // 记录这一轮生成的reasoning effort                   ←  本版本新增字段，主要用于log数据，原SFT数据不必记录该字段
+
+Assistant.tool_calls：如果回复中的工具调用能抽取成json，使用{“type”: "function", "function": {"name": "", "arguments": {}})作为列表元素（name和arguments为必须字段，其他字段如description等有的话最好，没有也没事）
+
+query_source
+Agentic独有
+记录query来源，一般用query来源的名称即可
+scaffold
+Agentic独有
+记录合成轨迹时采用的脚手架，按照真实脚手架名称书写
  
 
 示例：
@@ -41,8 +70,8 @@ dialog：列表的长度，代表了真实交互轮数
     "data_source": "multiturn_dialog_search_and_answer",
     "Chosen": "Assistant",
     "Rejected": "Assistant",
-    "system_prompt": "You are OpenHands agent... <ROLE>...",   // 行为规范
-    "tools": [           // 可调用工具说明，似乎还缺少一个工具输出规范
+    "system_prompt": "You are OpenHands agent... <ROLE>...",   // 行为规范，若无行为规范，则为空
+    "tools": [
         {
             "name": "think",
             "parameters": {}
@@ -60,18 +89,18 @@ dialog：列表的长度，代表了真实交互轮数
             "Assistant": {
                 "thought": "",
                 "answer": "",
+                "model":  "",  //记录这一轮调用使用的具体模型
+                "reasoning_effort": "", // 记录这一轮生成的reasoning effort
                 "tool_calls": [
                     {
+                        "type": "function",
                         "function": {
+                            "name": "str_replace_editor",
                             "arguments": {
                                 "path": "/workspace/fuzzyfinder/tests/test_fuzzyfinder.py",
                                 "command": "view"
-                            },
-                            "name": "str_replace_editor"
-                        },
-                        "id": "call_acfe7fbe08b14c3d8d1fa99d",
-                        "index": null,
-                        "type": "function"
+                            }
+                        }
                     }
                 ]
             }
@@ -87,16 +116,14 @@ dialog：列表的长度，代表了真实交互轮数
                 "answer": "",
                 "tool_calls": [
                     {
+                        "type": "function",
                         "function": {
+                            "name": "str_replace_editor",
                             "arguments": {
                                 "path": "/workspace/fuzzyfinder/tests/test_fuzzyfinder.py",
                                 "command": "view"
-                            },
-                            "name": "str_replace_editor"
-                        },
-                        "id": "call_acfe7fbe08b14c3d8d1fa99d",
-                        "index": null,
-                        "type": "function"
+                            }
+                        }
                     }
                 ]
             }
@@ -105,7 +132,11 @@ dialog：列表的长度，代表了真实交互轮数
 }
  
 
-Agentic数据相关补充：
+ 
 
-system_prompt和tools共同组成最终拼接的系统提示，需要包含以下信息，很重要的是“可用工具说明”和“工具输出规范”
-若对于Terminal这种无法明确说明所有工具的，应该要有”工具输出规范“
+参考：
+
+训练框架数据格式：
+ms-swift：https://swift.readthedocs.io/zh-cn/latest/Instruction/Agent-support.html
+之前定义的规范：数据版本迭代记录、标准数据格式-240929
+了解模板拼接：不同模型拼接模板说明

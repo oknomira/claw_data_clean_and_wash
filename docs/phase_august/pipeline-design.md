@@ -1,0 +1,67 @@
+# 流式处理管道设计（sync 主流程）
+
+目标：对 TOS 每日新增快照做"下载 → 解析重建 → 会话合并 → 每日 JSONL → 原始归档"的流式处理，吞吐优先，控制小文件数量。
+
+## 管道形态（边下边处理）
+
+```
+TOS 对象流 ──下载并发──▶ 解析重建 ──▶ 会话累积(内存) ──▶ merged/YYYYMMDD.jsonl (可重建)
+                              │                    │
+                              └── 处理完即归档 ──▶ archive/YYYYMMDD.tar (不压缩)
+```
+
+- 一个对象 = 一个快照文件 = 一次 API 调用日志。处理完立即进 tar 归档，本地不长期保留小文件。
+- 会话状态维护在内存（以 user_id + 消息前缀为键的会话表），超阈值换出到 work/sessions/（JSON 落盘）。
+- 按日落盘 merged JSONL：每行一个 session，**可重建**（跨天会话以最新快照为准重新生成该行）。
+
+## 单对象处理（解析重建）
+
+输入：快照 JSON（顶层元信息 + request_param + respose_content）
+
+1. **元信息抽取**：`model`（本轮调用模型）、`code`（!=0 则跳过输出重建，保留文件）、`trace_id`、`user_id`、时间戳、token 统计。
+2. **输出重建**：respose_content（OpenAI 流式 chunks）→ 本轮新增的 assistant 消息序列。**多轮 agent 循环**（assistant→tool→assistant... 一段输出）：
+   - content 分片按序拼接 → `answer`；reasoning_content 分片按序拼接 → `thought`；
+   - tool_calls 按 index 合并（同 index 增量拼接 arguments）→ `tool_calls`；
+   - 现有 `claw_data_filter/importers/u2claw_response.py::reconstruct_final_assistant_message` 只重建**单条** assistant，需扩展为多轮输出重建（识别一段输出的边界：finish_reason 或下一段 tool 回填）。
+3. **上下文**：request_param.messages（完整累积）用于前缀匹配聚类；本轮增量（重建输出 + 请求中的 tool 结果）用于会话累积。
+
+## 会话合并
+
+- **聚类键**：`user_id` + 消息前缀匹配（复用 `session_merge.py` 的候选分组/代表选择思路，但聚类键改为前缀，不按目录）。同目录多链各自独立；短请求（无共享前缀）自成会话。
+- **累积**：会话表按 user_id + 前缀链组织；新快照若前缀包含已有会话 → 追加增量；否则开新链。
+- **每轮字段**：`model` = 该增量所属快照的顶层 model；`reasoning_effort` = `""`（源数据无此字段，默认留空）；注入 user 消息（如 OpenClaw 引导语）保留进 dialog。
+- **失败快照**：code!=0 跳过输出重建，不污染会话；原始文件照常归档。
+- **输出**：会话"完成态"以最新快照为准（`request_param.messages` 全量 + 最新一轮重建输出对齐）。跨天会话：每天重建当天 JSONL 中该会话的行。
+
+## Unisound 输出映射（v260804 规范，见 ../data_format_unisound.txt）
+
+每日 merged/YYYYMMDD.jsonl，每行一个 session：
+
+| 字段 | 取值 |
+|---|---|
+| id | trace_id |
+| domain | general |
+| task_describe | api_log（query 为英文时加 `-en` 后缀，沿用现有判断） |
+| data_source | maas_service |
+| Chosen / Rejected | 模型名（如 u2；单答案场景相等；须出现在 dialog[-1]） |
+| system_prompt | 规则抽离：工具描述移出，行为约束保留（40KB 模板如 OpenClaw） |
+| tools | request_param.tools 转换：`{"name": ..., "parameters": ...}` 列表（name/parameters 必须） |
+| dialog | 每轮 User/Assistant 或 Tool/Assistant，turn_id 从 1，loss=true |
+| dialog[].Assistant | `thought`（重建的 reasoning_content）、`answer`、`model`、`reasoning_effort`（空串）、`tool_calls`（arguments parse 成对象） |
+| dialog[].Tool | 字符串列表（日志 tool 消息为纯文本，直接取 content） |
+| query_source / scaffold | Agentic 可选；query_source 可填 "api_log"（待定），scaffold 留空 |
+
+不输出 round_feedback（本阶段跳过）。
+
+## 吞吐与资源
+
+- 下载并发 ~16（可配）；解析/重建 CPU 密集部分按 worker 池并行。
+- 内存：会话表按需换出 work/sessions/；单日数据粗估：~213 会话、长会话 ~60 快照、单文件 60KB-600KB。
+- 归档：按日 tar（不压缩），归档后从 download 区清理原始小文件。
+
+## 里程碑
+
+1. M1：tos SDK 接入 + ls/cat/download 可用（含并发/断点续传）
+2. M2：sync 最小闭环：单日下载 → 单对象重建 → 前缀聚类合并 → 每日 JSONL 落盘
+3. M3：Unisound 字段映射完整 + 归档/状态命令 + 吞吐调优
+4. M4（后期）：manydata 交付路径 + rsync 同步服务
