@@ -63,6 +63,8 @@ TOS 对象流 ──下载并发──▶ 解析重建 ──▶ 会话累积(�
 ## 里程碑
 
 1. ✅ M1（2026-08-04 完成）：tos SDK 接入（外网原生端点）+ `oss_loader` CLI：config/ls/cat/download（并发 + checkpoint 断点续传）。实测：单连接 ~232KB/s，并发 16 吞吐大幅提升；单日 ~3.6GB 粗估 15-20 分钟可下完。单测 17 个（`tests/test_oss_loader.py`）。入口 `oss-loader`。
-2. M2：sync 最小闭环：单日下载 → 单对象重建 → 前缀聚类合并 → 每日 JSONL 落盘
-3. M3：Unisound 字段映射完整 + 归档/状态命令 + 吞吐调优
+2. ✅ M2（2026-08-04 完成）：sync 最小闭环：下载 → 双格式重建 → 前缀聚类（贪心 O(1) 快路径 + 心跳归一化）→ thought/model 对齐（文本 + tool_call ID）→ 每日 JSONL 流式落盘。全量 20260804：74,287 对象 → 34,683 会话 → 2.78GB，~18 分钟；9 种模型（u2/glm-5.2/kimi-k3/u2-med/qwen3.7-plus...）；thought 轮 21k（纯工具轮靠 tool_call ID 对齐）；空 dialog 0。
+   - 实测网络：外网跨地域 ~1MB/s（16 并发），并发 32+ 读超时 → socket 超时调至 300s。
+   - 性能教训：SDK download_file checkpoint 机制对小对象开销大（慢 15 倍）→ 自研流式落盘 + 对象级 marker；records 全量累积会内存爆炸 → 边 merge 边写；聚类 O(n²) → 贪心最后活跃链。
+3. M3：归档/状态命令 + 增量处理标记（只解析新快照）+ 吞吐调优
 4. M4（后期）：manydata 交付路径 + rsync 同步服务

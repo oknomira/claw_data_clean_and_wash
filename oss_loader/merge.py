@@ -92,7 +92,7 @@ def parse_snapshot(key: str, payload: dict[str, Any]) -> Snapshot:
         key=key,
         user_id=str(payload.get("user_id") or ""),
         trace_id=str(payload.get("trace_id") or ""),
-        model=str(payload.get("model") or ""),
+        model=str(payload.get("model") or "").strip(),
         request_time=str(payload.get("request_time") or ""),
         code=int(payload.get("code") or 0),
         messages=messages,
@@ -149,24 +149,35 @@ def _extract_text(content: Any) -> str:
 
 
 class SessionBuilder:
-    """Accumulate snapshots into sessions by (user_id, message prefix)."""
+    """Accumulate snapshots into sessions by (user_id, message prefix).
+
+    Snapshots are added in request-time order per user. Chains grow
+    continuously, so the snapshot that just arrived almost always belongs
+    to the most recently touched chain (O(1)); the linear scan over all
+    candidate chains is only the fallback. This keeps clustering near
+    O(n) instead of O(n²) for users with tens of thousands of snapshots.
+    """
 
     def __init__(self) -> None:
         self._sessions: dict[str, list[Snapshot]] = {}
         self._order: list[str] = []
+        self._last_key: str | None = None
 
     def add(self, snapshot: Snapshot) -> None:
         """Route a snapshot into its session chain (or start a new one)."""
-        # New snapshot's full messages must prefix-match an existing chain's
-        # representative messages; compare against the LAST snapshot of each
-        # candidate chain for this user.
-        candidates = [
-            key for key in self._order if self._sessions[key][-1].user_id == snapshot.user_id
-        ]
+        # Fast path: the last touched chain, if this snapshot extends it.
+        if self._last_key is not None:
+            last = self._sessions[self._last_key][-1]
+            if last.user_id == snapshot.user_id and _extends(last.messages, snapshot.messages):
+                self._sessions[self._last_key].append(snapshot)
+                return
+        # Slow path: scan candidate chains for a strict containment match.
         best: str | None = None
         best_cover = -1
-        for key in candidates:
+        for key in self._order:
             last = self._sessions[key][-1]
+            if last.user_id != snapshot.user_id:
+                continue
             cover = _prefix_cover(last.messages, snapshot.messages)
             # Strict containment: snapshots are cumulative contexts, so a new
             # snapshot must fully contain the chain's latest context to join
@@ -178,10 +189,12 @@ class SessionBuilder:
                     best = key
         if best is not None:
             self._sessions[best].append(snapshot)
+            self._last_key = best
         else:
             key = f"{snapshot.user_id}:{len(self._order)}"
             self._sessions[key] = [snapshot]
             self._order.append(key)
+            self._last_key = key
 
     def sessions(self) -> Iterable[list[Snapshot]]:
         for key in self._order:
@@ -202,6 +215,16 @@ def _prefix_cover(a: list[dict[str, Any]], b: list[dict[str, Any]]) -> int:
             break
         n += 1
     return n
+
+
+def _extends(a: list[dict[str, Any]], b: list[dict[str, Any]]) -> bool:
+    """True if b's leading messages contain a's messages entirely."""
+    if len(b) < len(a):
+        return False
+    for x, y in zip(a, b):
+        if _compare_key(x) != _compare_key(y):
+            return False
+    return True
 
 
 _TIMESTAMPED_TASK = re.compile(r"^\[[^\]]*\] \[OpenClaw ")
@@ -260,7 +283,7 @@ def merge_session(snapshots: list[Snapshot]) -> MergedSession:
     for snap in ok_snapshots:
         if snap.rebuilt is None:
             continue
-        idx = _find_assistant_index(messages, snap.rebuilt.answer, start=len(snap.messages))
+        idx = _align_output(messages, snap)
         if idx is not None:
             thought_by_index[idx] = snap.rebuilt.thought
             model_by_index[idx] = snap.model
@@ -295,6 +318,32 @@ def merge_session(snapshots: list[Snapshot]) -> MergedSession:
     )
 
 
+def _align_output(messages: list[dict[str, Any]], snap: Snapshot) -> int | None:
+    """Locate this snapshot's rebuilt output within the final messages.
+
+    Prefers exact answer-text matching; falls back to tool-call ID matching
+    for pure tool-call turns (empty answer, only tool_calls), whose output
+    cannot be located by text.
+    """
+    rebuilt = snap.rebuilt
+    if rebuilt is None:
+        return None
+    if rebuilt.answer.strip():
+        idx = _find_assistant_index(messages, rebuilt.answer, start=len(snap.messages))
+        if idx is not None:
+            return idx
+    ids = sorted(tc.get("id") for tc in rebuilt.tool_calls if tc.get("id"))
+    if ids:
+        for i in range(len(snap.messages), len(messages)):
+            m = messages[i]
+            if m.get("role") != "assistant":
+                continue
+            m_ids = sorted(tc.get("id") for tc in (m.get("tool_calls") or []) if tc.get("id"))
+            if m_ids and m_ids == ids:
+                return i
+    return None
+
+
 def _find_assistant_index(
     messages: list[dict[str, Any]], answer: str, start: int = 0
 ) -> int | None:
@@ -311,7 +360,7 @@ def _find_assistant_index(
         m = messages[i]
         if m.get("role") != "assistant":
             continue
-        content = (m.get("content") or "").strip()
+        content = _extract_text(m.get("content")).strip()
         if content == probe:
             return i
     # prefix fallback for long answers
@@ -320,7 +369,7 @@ def _find_assistant_index(
         m = messages[i]
         if m.get("role") != "assistant":
             continue
-        content = (m.get("content") or "").strip()
+        content = _extract_text(m.get("content")).strip()
         if content[:120] == short:
             return i
     return None

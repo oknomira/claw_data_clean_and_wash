@@ -175,6 +175,31 @@ class TestMergeSession:
         assert merged.model_by_index[3] == "glm-5.2"
         assert merged.final_model == "glm-5.2"
 
+    def test_pure_tool_turn_aligned_by_tool_call_ids(self):
+        """A pure tool-call turn (no text) is located by tool_call ids."""
+        tool_calls = [
+            {"id": "call-x", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+        ]
+        snap_a = parse_snapshot(
+            "a",
+            _chunk_snapshot("a", "u", "t1", [SYS, USER], output={"content": "", "tool_calls": tool_calls}),
+        )
+        # next snapshot contains the assistant turn with the same tool call
+        snap_b = parse_snapshot(
+            "b",
+            _chunk_snapshot(
+                "b",
+                "u",
+                "t2",
+                [SYS, USER, {"role": "assistant", "content": "", "tool_calls": tool_calls}],
+                output={"content": "done"},
+            ),
+        )
+        merged = merge_session([snap_a, snap_b])
+        # a's pure tool turn aligned by ids at index 2
+        assert merged.thought_by_index.get(2) is not None
+        assert merged.model_by_index.get(2) == "u2"
+
     def test_failed_snapshot_excluded_from_merge(self):
         snap_ok = parse_snapshot(
             "a",

@@ -1,9 +1,15 @@
-"""sync: download a day's snapshots → rebuild → cluster-merge → daily JSONL."""
+"""sync: download a day's snapshots → rebuild → cluster-merge → daily JSONL.
+
+Streams per user: list objects (sorted by key, so user_id is contiguous),
+then for each user download → parse → cluster-merge → write → release
+memory. Only the current user's snapshots live in memory at once; output
+records are written incrementally (a full day of materialized records
+would not fit in memory).
+"""
 from __future__ import annotations
 
 import json
 import logging
-from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -18,6 +24,30 @@ DATA_ROOT = "maas-api-llm/chat-api-log"
 
 def _default_date() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%d")
+
+
+def _user_id_of(key: str) -> str:
+    # maas-api-llm/chat-api-log/<date>/<user_id>/<trace_id>.json
+    parts = key.split("/")
+    return parts[3] if len(parts) > 3 else ""
+
+
+def _group_keys_by_user(keys: list[str]) -> list[tuple[str, list[str]]]:
+    """Group object keys by user_id, preserving key order within each user."""
+    groups: list[tuple[str, list[str]]] = []
+    current: list[str] = []
+    current_user = None
+    for key in keys:
+        user = _user_id_of(key)
+        if user != current_user:
+            if current:
+                groups.append((current_user, current))
+            current_user = user
+            current = []
+        current.append(key)
+    if current:
+        groups.append((current_user, current))
+    return groups
 
 
 def sync_day(
@@ -43,65 +73,73 @@ def sync_day(
         return {"date": date_str, "objects": 0, "sessions": 0, "output": None}
 
     raw_dir = config.download_dir / date_str
-    stats = client.download(
-        (o.key for o in objects),
-        raw_dir,
-        workers=workers,
-        checkpoint_dir=config.work_dir / "download_checkpoints",
-    )
-    logger.info(
-        "sync_day: downloaded=%s skipped=%s failed=%s",
-        stats.succeeded,
-        stats.skipped,
-        len(stats.failed),
-    )
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    groups = _group_keys_by_user([o.key for o in objects])
 
-    # Parse all snapshots (reuse previously downloaded files too).
-    snapshots = []
-    for obj in objects:
-        local = raw_dir / obj.key.rsplit("/", 1)[-1]
-        if not local.exists():
-            logger.warning("sync_day: missing local file for %s", obj.key)
-            continue
-        try:
-            payload = json.loads(local.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError) as exc:
-            logger.warning("sync_day: parse error %s: %s", obj.key, exc)
-            continue
-        snapshots.append(parse_snapshot(obj.key, payload))
-
-    # Cluster per user directory, then merge.
-    by_user: dict[str, list] = defaultdict(list)
-    for snap in snapshots:
-        by_user[snap.user_id].append(snap)
-
-    records = []
     session_count = 0
-    for user_id, chain in sorted(by_user.items()):
-        chain.sort(key=lambda s: (s.request_time or "", s.key))
-        builder = SessionBuilder()
-        for snap in chain:
-            builder.add(snap)
-        for session in builder.sessions():
-            merged = merge_session(list(session))
-            record = to_unisound_record(merged)
-            if not record["dialog"]:
-                # Unisound requires dialog non-empty; skip degenerate sessions.
-                logger.warning(
-                    "sync_day: skipping empty-dialog session user=%s id=%s",
-                    merged.user_id,
-                    merged.session_id,
-                )
-                continue
-            records.append(record)
-            session_count += 1
+    downloaded_total = 0
+    skipped_total = 0
+    failed_total = 0
+    parsed_total = 0
 
     output_path = config.merged_dir / f"{date_str}.jsonl"
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(output_path, "w", encoding="utf-8") as f:
-        for record in records:
-            f.write(json.dumps(record, ensure_ascii=False) + "\n")
-    logger.info("sync_day: wrote %s records to %s", len(records), output_path)
+    with open(output_path, "w", encoding="utf-8") as out_f:
+        for group_index, (user_id, keys) in enumerate(groups, start=1):
+            if group_index % 20 == 0 or group_index == len(groups):
+                logger.info(
+                    "sync_day: progress user=%s %d/%d sessions=%d",
+                    user_id,
+                    group_index,
+                    len(groups),
+                    session_count,
+                )
+            # ── download this user's objects ──
+            stats = client.download(
+                keys,
+                raw_dir,
+                workers=workers,
+                checkpoint_dir=config.work_dir / "download_checkpoints",
+            )
+            downloaded_total += stats.succeeded
+            skipped_total += stats.skipped
+            failed_total += len(stats.failed)
+
+            # ── parse + merge this user's snapshots, then drop them ──
+            snapshots = []
+            for key in keys:
+                local = raw_dir / key.rsplit("/", 1)[-1]
+                if not local.exists():
+                    logger.warning("sync_day: missing local file for %s", key)
+                    continue
+                try:
+                    payload = json.loads(local.read_text(encoding="utf-8"))
+                except (json.JSONDecodeError, OSError) as exc:
+                    logger.warning("sync_day: parse error %s: %s", key, exc)
+                    continue
+                snapshots.append(parse_snapshot(key, payload))
+            parsed_total += len(snapshots)
+            snapshots.sort(key=lambda s: (s.request_time or "", s.key))
+
+            builder = SessionBuilder()
+            for snap in snapshots:
+                builder.add(snap)
+            for session in builder.sessions():
+                merged = merge_session(list(session))
+                record = to_unisound_record(merged)
+                if not record["dialog"]:
+                    # Unisound requires dialog non-empty; skip degenerate sessions.
+                    logger.warning(
+                        "sync_day: skipping empty-dialog session user=%s id=%s",
+                        merged.user_id,
+                        merged.session_id,
+                    )
+                    continue
+                out_f.write(json.dumps(record, ensure_ascii=False) + "\n")
+                session_count += 1
+            del snapshots  # free memory for the next user
+
+    logger.info("sync_day: wrote %s records to %s", session_count, output_path)
 
     if not keep_raw:
         for obj in objects:
@@ -112,10 +150,10 @@ def sync_day(
     return {
         "date": date_str,
         "objects": len(objects),
-        "downloaded": stats.succeeded,
-        "skipped": stats.skipped,
-        "failed": len(stats.failed),
-        "snapshots_parsed": len(snapshots),
+        "downloaded": downloaded_total,
+        "skipped": skipped_total,
+        "failed": failed_total,
+        "snapshots_parsed": parsed_total,
         "sessions": session_count,
         "output": str(output_path),
     }
