@@ -46,3 +46,9 @@ uv.lock
 # ai
 .claude
 .superpowers
+
+# oss_loader runtime dirs
+work/
+download/
+merged/
+archive/
