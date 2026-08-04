@@ -62,7 +62,7 @@ TOS 对象流 ──下载并发──▶ 解析重建 ──▶ 会话累积(�
 
 ## 里程碑
 
-1. M1：tos SDK 接入 + ls/cat/download 可用（含并发/断点续传）
+1. ✅ M1（2026-08-04 完成）：tos SDK 接入（外网原生端点）+ `oss_loader` CLI：config/ls/cat/download（并发 + checkpoint 断点续传）。实测：单连接 ~232KB/s，并发 16 吞吐大幅提升；单日 ~3.6GB 粗估 15-20 分钟可下完。单测 17 个（`tests/test_oss_loader.py`）。入口 `oss-loader`。
 2. M2：sync 最小闭环：单日下载 → 单对象重建 → 前缀聚类合并 → 每日 JSONL 落盘
 3. M3：Unisound 字段映射完整 + 归档/状态命令 + 吞吐调优
 4. M4（后期）：manydata 交付路径 + rsync 同步服务

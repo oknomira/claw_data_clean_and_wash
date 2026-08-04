@@ -11,6 +11,7 @@ dependencies = [
     "pydantic>=2.0.0",
     "streamlit>=1.35.0",
     "tomli>=2.0.1; python_version < '3.11'",
+    "tos>=2.7.0",
 ]
 
 [project.optional-dependencies]
@@ -18,13 +19,14 @@ dev = ["pytest>=7.0", "pytest-asyncio>=0.21.0"]
 
 [project.scripts]
 claw-filter = "claw_data_filter.cli:main"
+oss-loader = "oss_loader.cli:main"
 
 [build-system]
 requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["claw_data_filter*"]
+include = ["claw_data_filter*", "oss_loader*"]
 exclude = ["data*", "tests*", "docs*"]
 
 [tool.pytest.ini_options]

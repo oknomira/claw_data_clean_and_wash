@@ -1,0 +1,197 @@
+"""oss-loader CLI: config / ls / cat / download (humans + pipeline shared)."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import click
+
+from oss_loader.client import TosClient, format_object_line
+from oss_loader.config import LoaderConfig
+
+DEFAULT_URL_PREFIX = "maas-api-llm/chat-api-log/"
+
+
+@click.group()
+@click.pass_context
+def cli(ctx):
+    """OSS loader - Volcengine TOS file access made simple."""
+    ctx.ensure_object(dict)
+
+
+# ── config ───────────────────────────────────────────────────────────
+
+
+@cli.command()
+@click.option("--endpoint", default=None, help="TOS endpoint (default: tos-cn-shanghai.volces.com)")
+@click.option("--region", default=None, help="TOS region (default: cn-shanghai)")
+@click.option("--bucket", default=None, help="Bucket name (default: prod-chat-api-log)")
+@click.option("--ak", default=None, help="Access Key ID")
+@click.option("--sk", default=None, help="Secret Access Key")
+@click.option("--show", is_flag=True, help="Show current config (secrets redacted)")
+def config(endpoint, region, bucket, ak, sk, show):
+    """View or update TOS connection config (stored at ~/.oss_loader/config)."""
+    cfg = LoaderConfig.load()
+    if show:
+        for field, value in cfg.model_dump().items():
+            if field in ("ak", "sk") and value:
+                value = value[:6] + "***" + value[-4:]
+            click.echo(f"{field} = {value}")
+        return
+    updates = {
+        "endpoint": endpoint,
+        "region": region,
+        "bucket": bucket,
+        "ak": ak,
+        "sk": sk,
+    }
+    changed = {k: v for k, v in updates.items() if v is not None}
+    if not changed:
+        click.echo("Nothing to update. Pass --ak/--sk/--endpoint/--bucket to set values.")
+        return
+    cfg = cfg.model_copy(update=changed)
+    cfg.save()
+    click.echo(f"Config saved to {Path.home() / '.oss_loader' / 'config'} (0600).")
+
+
+# ── ls ───────────────────────────────────────────────────────────────
+
+
+@cli.command()
+@click.argument("url", default="", required=False)
+@click.option("-d", "--directories", is_flag=True, help="List common prefixes (folders) only")
+@click.option("--limit", default=1000, show_default=True, help="Max objects to list")
+@click.pass_context
+def ls(ctx, url, directories, limit):
+    """List TOS objects. URL forms: <bucket>/<prefix> or just <prefix>."""
+    cfg = _require_config(ctx)
+    prefix = _parse_url(cfg, url)
+    client = TosClient(cfg)
+    delimiter = "/" if directories else None
+    try:
+        objects, prefixes = client.list_objects(prefix, delimiter=delimiter, limit=limit)
+    except Exception as exc:  # noqa: BLE001
+        raise click.ClickException(f"List failed: {type(exc).__name__}: {exc}") from exc
+    for p in prefixes:
+        click.echo(f"{'[dir]':>10}  {p}")
+    for obj in objects:
+        click.echo(format_object_line(obj))
+    click.echo(f"\n{len(objects)} object(s), {len(prefixes)} folder(s)")
+
+
+# ── cat ──────────────────────────────────────────────────────────────
+
+
+@cli.command()
+@click.argument("url")
+@click.option("--head", is_flag=True, help="Show object metadata only (no body)")
+@click.option("--pretty", is_flag=True, help="Pretty-print JSON body")
+@click.pass_context
+def cat(ctx, url, head, pretty):
+    """Print a single object's body (or metadata with --head)."""
+    cfg = _require_config(ctx)
+    key = _parse_url(cfg, url).rstrip("/")
+    client = TosClient(cfg)
+    if head:
+        try:
+            info = client.head_object(key)
+        except Exception as exc:  # noqa: BLE001
+            raise click.ClickException(f"Head failed: {type(exc).__name__}: {exc}") from exc
+        click.echo(f"key  = {info.key}")
+        click.echo(f"size = {info.size}")
+        return
+    try:
+        body = client._client.get_object(cfg.bucket, key).read()
+    except Exception as exc:  # noqa: BLE001
+        raise click.ClickException(f"Get failed: {type(exc).__name__}: {exc}") from exc
+    text = body.decode("utf-8", errors="replace")
+    if pretty:
+        try:
+            click.echo(json.dumps(json.loads(text), ensure_ascii=False, indent=2))
+            return
+        except json.JSONDecodeError:
+            pass
+    click.echo(text)
+
+
+# ── download ─────────────────────────────────────────────────────────
+
+
+@cli.command()
+@click.argument("url")
+@click.option("--dest", type=click.Path(file_okay=False), default=None, help="Destination dir (default: ./download)")
+@click.option("--workers", default=16, show_default=True, help="Concurrent downloads")
+@click.option("--force", is_flag=True, help="Re-download even if checkpointed")
+@click.option("--max-keys", type=int, default=0, help="Download at most N objects (0 = all)")
+@click.pass_context
+def download(ctx, url, dest, workers, force, max_keys):
+    """Download objects under a URL prefix into a local directory."""
+    cfg = _require_config(ctx)
+    prefix = _parse_url(cfg, url)
+    dest_dir = Path(dest) if dest else cfg.download_dir
+    client = TosClient(cfg)
+    click.echo(f"Listing {prefix} ...")
+    try:
+        objects, _ = client.list_objects(prefix, limit=max_keys or 10_000_000)
+    except Exception as exc:  # noqa: BLE001
+        raise click.ClickException(f"List failed: {type(exc).__name__}: {exc}") from exc
+    if max_keys:
+        objects = objects[:max_keys]
+    if not objects:
+        click.echo("No objects found.")
+        return
+    click.echo(f"Downloading {len(objects)} object(s) into {dest_dir} (workers={workers})...")
+
+    def _progress(key: str, done: int, total: int) -> None:
+        if done % 10 == 0 or done == total:
+            click.echo(f"  [{done}/{total}] {key.rsplit('/', 1)[-1]}")
+
+    stats = client.download(
+        (o.key for o in objects),
+        dest_dir,
+        workers=workers,
+        checkpoint_dir=cfg.work_dir / "download_checkpoints",
+        force=force,
+        progress=_progress,
+    )
+    click.echo(f"\nDone: {stats.succeeded} downloaded, {stats.skipped} skipped, {len(stats.failed)} failed")
+    for key, error in stats.failed[:10]:
+        click.echo(f"  FAILED {key}: {error}")
+    if stats.failed:
+        sys.exit(1)
+
+
+# ── helpers ──────────────────────────────────────────────────────────
+
+
+def _require_config(ctx) -> LoaderConfig:
+    cfg = LoaderConfig.load()
+    if not cfg.has_credentials():
+        raise click.ClickException(
+            "No credentials configured. Run: oss-loader config --ak <AK> --sk <SK>"
+        )
+    return cfg
+
+
+def _parse_url(cfg: LoaderConfig, url: str) -> str:
+    """Accept 'bucket/prefix', absolute 'tos://bucket/prefix', or a path
+    relative to the data root prefix (e.g. '20260804' → data_root + '20260804/')."""
+    url = url.strip("/")
+    if url.startswith("tos://"):
+        url = url[len("tos://") :].strip("/")
+    if url.startswith(cfg.bucket + "/"):
+        return url[len(cfg.bucket) + 1 :] + "/"
+    if url.startswith(cfg.bucket):
+        return url[len(cfg.bucket) :].lstrip("/") + "/"
+    if url:
+        return DEFAULT_URL_PREFIX + url + "/"
+    return DEFAULT_URL_PREFIX
+
+
+def main():
+    cli(obj={})
+
+
+if __name__ == "__main__":
+    main()
