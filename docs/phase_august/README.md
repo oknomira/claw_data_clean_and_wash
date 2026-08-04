@@ -13,7 +13,7 @@
 ## 已验证的数据事实（2026-08-04 实测）
 
 - Bucket：`prod-chat-api-log`（login info 中 "chat-api-log" 为简称，真名见 Bucket 域名前缀）。
-- 访问：tosutil 原生协议 + 外网端点 `tos-cn-shanghai.volces.com` 可用。**内网端点 `.ivolces.com` TCP 不可达**（DNS 解析到 100.64.x.x 但连接超时，非应用层问题，需网络侧打通，结论已提供数据组）。S3 兼容端点签名后报 `InvalidPathAccess`，不使用。
+- 访问：tosutil 原生协议 + 外网端点 `tos-cn-shanghai.volces.com` 可用。**内网端点 `.ivolces.com` 不可达（决策：不再尝试）**——根因：桶在上海（cn-shanghai），本机在北京地域，火山云不支持跨地域内网互通。**方向：以外网直接下载推进**。S3 兼容端点签名后报 `InvalidPathAccess`，不使用。
 - 对象路径：`maas-api-llm/chat-api-log/<YYYYMMDD>/<user_id>/<trace_id>.json`
 - 每个 JSON = 一次 API 调用的完整日志：
   - 顶层：`id`(自增)、`trace_id`(文件名)、`user_id`、`model`、`code`(0=正常)、时间戳、token 统计（含 cache_read_tokens）

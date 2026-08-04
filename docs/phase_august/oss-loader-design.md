@@ -5,7 +5,7 @@
 ## 定位与原则
 
 - **独立使用**：不依赖现有 `claw_data_filter` 包；仓库内以独立包/模块组织（`oss_loader/`），可被 pipeline 复用。
-- **原生协议**：使用 `tos` Python SDK（pip 包），端点 `tos-cn-shanghai.volces.com`（外网；内网不可达见 README）。
+- **原生协议**：使用 `tos` Python SDK（pip 包），端点 `tos-cn-shanghai.volces.com`（外网直下为正式方向；内网跨地域不可达已放弃，见 README）。
 - **对象存储语义**：不做路径操作（无真实目录；`ls -d` 的"文件夹"是公共前缀，写对象时前缀自动成立）。rm 暂不提供（账号多半只读），如需要后续加。
 - **凭据管理**：config 命令管理 endpoint/bucket/ak/sk；凭据来源 `oss_login_info.txt`（严格保密，不入库）；支持环境变量覆盖（如 `TOS_AK`/`TOS_SK`/`TOS_ENDPOINT`/`TOS_BUCKET`）。
 
