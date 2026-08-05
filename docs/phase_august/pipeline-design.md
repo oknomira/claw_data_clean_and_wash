@@ -61,6 +61,11 @@ TOS 对象流 ──下载并发──▶ 解析重建 ──▶ 会话累积(�
 
 **验证结果**：qwen3.7-plus 98.9%、u2-preview/u2-tts 100%、u2 19.4%（4.85 万轮 vs 源轮级 ~4.6 万）、glm 0.4%（1 万轮 vs 源轮级 1-2 千）；u1-insuremed/u2-asr 无 reasoning。
 
+**2026-08-05 review 修复后全量验证**（glm 抽样原 0.4% 是 SSE 格式未解析所致，已修）：
+- **Anthropic-SSE 第三种响应格式**（占 glm 快照 32%，Claude Code 类会话）：thinking_delta → thought、input_json_delta → tool_calls、text_delta → answer；消息 content 块（tool_use/thinking）同样提取。
+- 修复后全量：thought 轮 60,214 → **489,774**（8 倍）；tool_calls 轮 ~0 → **232 万**；model 覆盖 2.4% → **89.6%**（每轮挂源快照 model）；有 tools 的会话 74.5%（direct 格式 input_schema → parameters）；真垃圾空 turn（无 User/Tool/answer/tool_calls）仅 185（其余 77.5 万"空轮"均为有 tool_calls 的纯工具轮）；会话数 34,683 → 35,513（聚类严格包含修正误合并）。
+- 失败保护：下载/解析失败不写 processed marker + CLI 非零退出；下载字节数校验后才写完成标记。
+
 ## 吞吐与资源
 
 - **下载方向已定：外网直下**（跨地域内网不可达，见 README）。外网带宽是吞吐瓶颈：单文件 60KB-600KB、单日 ~213 会话 × 平均数十快照，需要实测带宽后定并发（`--workers` 可配），断点续传 + 失败重试是必需项。
