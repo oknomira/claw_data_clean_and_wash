@@ -105,23 +105,125 @@ def parse_snapshot(key: str, payload: dict[str, Any]) -> Snapshot:
 REASONING_KEYS = ("reasoning_content", "reasoning", "reasoning_text", "thinking")
 
 
+def _rebuild_anthropic_sse(events: list[dict[str, Any]]) -> RebuiltTurn | None:
+    """Rebuild the assistant turn from an Anthropic SSE event stream.
+
+    Events: message_start / content_block_start / content_block_delta /
+    content_block_stop / message_delta / message_stop. Blocks are keyed by
+    index: text blocks aggregate text_delta → answer, thinking blocks
+    aggregate thinking_delta → thought, tool_use blocks (declared in
+    content_block_start with id+name) aggregate input_json_delta
+    partial_json → arguments. stop_reason arrives in message_delta.
+    """
+    text_parts: list[str] = []
+    thinking_parts: list[str] = []
+    tool_blocks: dict[int, dict[str, Any]] = {}
+    finish_reason: str | None = None
+
+    for event in events:
+        event_type = event.get("type")
+        if event_type == "content_block_start":
+            block = event.get("content_block") or {}
+            if block.get("type") == "tool_use":
+                index = event.get("index", 0)
+                tool_blocks[index] = {
+                    "id": block.get("id") or "",
+                    "name": block.get("name") or "",
+                    "arguments": "",
+                }
+        elif event_type == "content_block_delta":
+            delta = event.get("delta") or {}
+            delta_type = delta.get("type")
+            index = event.get("index", 0)
+            if delta_type == "text_delta":
+                text_parts.append(delta.get("text") or "")
+            elif delta_type == "thinking_delta":
+                thinking_parts.append(delta.get("thinking") or "")
+            elif delta_type == "input_json_delta":
+                block = tool_blocks.get(index)
+                if block is not None:
+                    block["arguments"] += delta.get("partial_json") or ""
+        elif event_type == "message_delta":
+            stop = (event.get("delta") or {}).get("stop_reason")
+            if stop:
+                finish_reason = stop
+
+    answer = "".join(text_parts)
+    thought = "".join(thinking_parts)
+    tool_calls = []
+    for index in sorted(tool_blocks):
+        block = tool_blocks[index]
+        arguments = block["arguments"]
+        try:
+            arguments = json.loads(arguments) if arguments.strip() else {}
+        except json.JSONDecodeError:
+            arguments = {}
+        tool_calls.append(
+            {
+                "id": block["id"],
+                "type": "function",
+                "function": {"name": block["name"], "arguments": arguments},
+            }
+        )
+    if not (answer or thought or tool_calls):
+        return None
+    return RebuiltTurn(answer=answer, thought=thought, tool_calls=tool_calls, finish_reason=finish_reason)
+
+
 def _extract_reasoning(message: dict[str, Any]) -> str:
     """Extract reasoning text from a message dict.
 
     Different providers name the field differently (verified across the
     bucket 2026-08-05): glm-5.2/qwen3.7-plus/kimi-k3 use reasoning_content,
-    u2/u2-med/u2-tts use reasoning.
+    u2/u2-med/u2-tts use reasoning. Anthropic-style messages carry thinking
+    blocks inside content.
     """
     for key in REASONING_KEYS:
         value = message.get(key)
         if value:
             return _extract_text(value)
+    content = message.get("content")
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "thinking":
+                text = part.get("thinking") or part.get("text") or ""
+                if text:
+                    parts.append(_extract_text(text))
+        return "".join(parts)
     return ""
 
 
+def _extract_tool_calls_from_content(content: Any) -> list[dict[str, Any]]:
+    """Extract OpenAI-style tool_calls from content blocks (Anthropic style)."""
+    if not isinstance(content, list):
+        return []
+    result = []
+    for part in content:
+        if isinstance(part, dict) and part.get("type") == "tool_use":
+            arguments = part.get("input") or {}
+            result.append(
+                {
+                    "id": part.get("id") or "",
+                    "type": "function",
+                    "function": {"name": part.get("name") or "", "arguments": arguments},
+                }
+            )
+    return result
+
+
 def _rebuild_output(respose: Any) -> RebuiltTurn | None:
-    """Rebuild the final assistant turn from either response shape."""
+    """Rebuild the final assistant turn from any response shape.
+
+    Three shapes observed in the bucket:
+    - list of OpenAI streaming chunks (chat.completion.chunk, e.g. u2)
+    - a full non-streamed chat.completion dict (e.g. glm-5.2)
+    - an Anthropic SSE event stream (type/message_start/content_block_*,
+      used by ~32% of glm snapshots; verified 2026-08-05)
+    """
     if isinstance(respose, list) and respose:
+        if isinstance(respose[0], dict) and "type" in respose[0] and "choices" not in respose[0]:
+            return _rebuild_anthropic_sse(respose)
         rec = reconstruct_final_assistant_message(respose)
         if rec is None:
             return None
@@ -529,7 +631,9 @@ def _build_dialog(session: MergedSession) -> list[dict[str, Any]]:
             "model": session.model_by_index.get(index, ""),
             "reasoning_effort": "",
         }
-        tool_calls = message.get("tool_calls") or []
+        tool_calls = message.get("tool_calls") or _extract_tool_calls_from_content(
+            message.get("content")
+        )
         if tool_calls:
             assistant["tool_calls"] = _convert_tool_calls(tool_calls)
         turn: dict[str, Any] = {"turn_id": len(turns) + 1, "loss": True}

@@ -87,6 +87,67 @@ class TestParseSnapshot:
         assert snap.rebuilt.answer == "ans"
         assert snap.rebuilt.thought == "th"
 
+    def test_anthropic_sse_shape(self):
+        """Anthropic SSE event stream (glm Claude Code logs)."""
+        payload = _chunk_snapshot("k", "u1", "t1", [SYS])
+        payload["respose_content"] = [
+            {"type": "message_start", "message": {"role": "assistant"}},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking"}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "think "}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "hard"}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "content_block_start", "index": 1, "content_block": {"type": "text"}},
+            {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "answ"}},
+            {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "er"}},
+            {"type": "content_block_stop", "index": 1},
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn"}},
+            {"type": "message_stop"},
+        ]
+        snap = parse_snapshot("k", payload)
+        assert snap.rebuilt is not None
+        assert snap.rebuilt.answer == "answer"
+        assert snap.rebuilt.thought == "think hard"
+        assert snap.rebuilt.finish_reason == "end_turn"
+
+    def test_anthropic_sse_tool_use(self):
+        """SSE tool_use block aggregates input_json_delta into arguments."""
+        payload = _chunk_snapshot("k", "u1", "t1", [SYS])
+        payload["respose_content"] = [
+            {"type": "message_start", "message": {"role": "assistant"}},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "toolu_1", "name": "Read", "input": {}}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": '{"path": "'}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": '/a/b.md"}'}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": "tool_use"}},
+            {"type": "message_stop"},
+        ]
+        snap = parse_snapshot("k", payload)
+        assert snap.rebuilt is not None
+        assert snap.rebuilt.answer == ""
+        assert snap.rebuilt.finish_reason == "tool_use"
+        assert len(snap.rebuilt.tool_calls) == 1
+        tc = snap.rebuilt.tool_calls[0]
+        assert tc["function"]["name"] == "Read"
+        assert tc["function"]["arguments"] == {"path": "/a/b.md"}
+
+    def test_message_content_blocks_reasoning_and_tool_use(self):
+        """Anthropic-style message content blocks: thinking→reasoning,
+        tool_use→tool_calls."""
+        from oss_loader.merge import _extract_reasoning, _extract_tool_calls_from_content
+
+        message = {
+            "role": "assistant",
+            "content": [
+                {"type": "thinking", "thinking": "let me think"},
+                {"type": "text", "text": "answer text"},
+                {"type": "tool_use", "id": "tu1", "name": "Read", "input": {"path": "/x"}},
+            ],
+        }
+        assert _extract_reasoning(message) == "let me think"
+        tcs = _extract_tool_calls_from_content(message["content"])
+        assert tcs[0]["function"]["name"] == "Read"
+        assert tcs[0]["function"]["arguments"] == {"path": "/x"}
+
     def test_failed_snapshot_kept(self):
         payload = _chunk_snapshot("k", "u1", "t1", [SYS], code=400)
         snap = parse_snapshot("k", payload)
