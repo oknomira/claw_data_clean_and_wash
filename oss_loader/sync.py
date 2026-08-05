@@ -165,9 +165,14 @@ def sync_day(
             skipped_total += stats.skipped
             failed_total += len(stats.failed)
 
-            # ── parse + merge this user's snapshots, then drop them ──
+            # ── parse + merge this user's snapshots ──
+            # Two passes bound memory: pass 1 reads only request_time for
+            # ordering (no snapshot objects kept); pass 2 parses and adds
+            # one snapshot at a time, releasing messages right after
+            # clustering (peak RSS is then bounded by chain tails, not by
+            # all of a big user's snapshots at once - ~47GB before).
             _t = time.perf_counter()
-            snapshots = []
+            meta: list[tuple[str, str]] = []
             for obj in objects:
                 key = obj.key
                 local = raw_dir / key.rsplit("/", 1)[-1]
@@ -176,20 +181,30 @@ def sync_day(
                     parse_errors += 1
                     continue
                 try:
-                    payload = json.loads(local.read_text(encoding="utf-8"))
+                    with open(local, encoding="utf-8") as fh:
+                        payload = json.load(fh)
                 except (json.JSONDecodeError, OSError) as exc:
                     logger.warning("sync_day: parse error %s: %s", key, exc)
                     parse_errors += 1
                     continue
-                snapshots.append(parse_snapshot(key, payload))
+                meta.append((key, str(payload.get("request_time") or "")))
+            meta.sort(key=lambda item: item[1])
+
+            builder = SessionBuilder()
+            for key, _ in meta:
+                local = raw_dir / key.rsplit("/", 1)[-1]
+                try:
+                    with open(local, encoding="utf-8") as fh:
+                        payload = json.load(fh)
+                except (json.JSONDecodeError, OSError) as exc:
+                    logger.warning("sync_day: parse error %s: %s", key, exc)
+                    parse_errors += 1
+                    continue
+                builder.add(parse_snapshot(key, payload))
+            parsed_total += len(meta)
             timings["parse"] = timings.get("parse", 0.0) + time.perf_counter() - _t
-            parsed_total += len(snapshots)
-            snapshots.sort(key=lambda s: (s.request_time or "", s.key))
 
             _t = time.perf_counter()
-            builder = SessionBuilder()
-            for snap in snapshots:
-                builder.add(snap)
             duplicates_total += builder.duplicates
             for session in builder.sessions():
                 chain = list(session)
@@ -213,7 +228,6 @@ def sync_day(
                 out_f.write(json.dumps(record, ensure_ascii=False) + "\n")
                 session_count += 1
             timings["merge_write"] = timings.get("merge_write", 0.0) + time.perf_counter() - _t
-            del snapshots  # free memory for the next user
 
     logger.info("sync_day: wrote %s records to %s", session_count, output_path)
 
