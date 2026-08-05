@@ -112,7 +112,14 @@ def sync_day(
     failed_total = 0
     parsed_total = 0
 
-    output_path = config.merged_dir / f"{date_str}.jsonl"
+    # Debug mode (max_keys) must never overwrite the production merged file
+    # or the processed marker: it writes a .debug.jsonl and skips the marker.
+    if max_keys:
+        output_path = config.merged_dir / f"{date_str}.debug.jsonl"
+        debug_mode = True
+    else:
+        output_path = config.merged_dir / f"{date_str}.jsonl"
+        debug_mode = False
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with open(output_path, "w", encoding="utf-8") as out_f:
         for group_index, (user_id, keys) in enumerate(groups, start=1):
@@ -177,10 +184,12 @@ def sync_day(
 
     logger.info("sync_day: wrote %s records to %s", session_count, output_path)
 
-    # Mark processed with the object count for incremental skip next run.
-    marker_path.write_text(str(len(objects)), encoding="utf-8")
+    # Mark processed with the object count for incremental skip next run
+    # (skipped in debug mode).
+    if not debug_mode:
+        marker_path.write_text(str(len(objects)), encoding="utf-8")
 
-    if sample:
+    if sample and not debug_mode:
         from oss_loader.sample import sample_day as _sample_day
 
         _t = time.perf_counter()
