@@ -112,6 +112,7 @@ def sync_day(
     failed_total = 0
     parse_errors = 0
     parsed_total = 0
+    duplicates_total = 0
 
     # Debug mode (max_keys) must never overwrite the production merged file
     # or the processed marker: it writes a .debug.jsonl and skips the marker.
@@ -177,6 +178,7 @@ def sync_day(
             builder = SessionBuilder()
             for snap in snapshots:
                 builder.add(snap)
+            duplicates_total += builder.duplicates
             for session in builder.sessions():
                 merged = merge_session(list(session))
                 record = to_unisound_record(merged)
@@ -225,6 +227,7 @@ def sync_day(
         "failed": failed_total,
         "parse_errors": parse_errors,
         "snapshots_parsed": parsed_total,
+        "duplicates_dropped": duplicates_total,
         "sessions": session_count,
         "output": str(output_path),
         "status": "incomplete" if incomplete else "completed",

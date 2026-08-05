@@ -281,16 +281,28 @@ class SessionBuilder:
         self._sessions: dict[str, list[Snapshot]] = {}
         self._order: list[str] = []
         self._last_key: str | None = None
+        self.duplicates = 0
 
     def add(self, snapshot: Snapshot) -> None:
-        """Route a snapshot into its session chain (or start a new one)."""
-        # Fast path: the last touched chain, if this snapshot extends it.
+        """Route a snapshot into its session chain (or start a new one).
+
+        Returns nothing; use .duplicates / .sessions() for accounting.
+        Join rule (M2): a snapshot joins a chain only when it STRICTLY
+        contains the chain tail's messages (len > tail). An equal-length
+        identical-context snapshot is a duplicate request and is dropped
+        (dedupe), not merged into the chain - otherwise independent
+        requests with shared context (e.g. same system + first user turn)
+        get absorbed into a long session and the session record is
+        replaced by the short one.
+        """
+        # Fast path: the last touched chain, if this snapshot strictly
+        # extends it.
         if self._last_key is not None:
             last = self._sessions[self._last_key][-1]
             if last.user_id == snapshot.user_id and _extends(last.messages, snapshot.messages):
                 self._sessions[self._last_key].append(snapshot)
                 return
-        # Slow path: scan candidate chains for a strict containment match.
+        # Slow path: scan candidate chains for strict containment.
         best: str | None = None
         best_cover = -1
         for key in self._order:
@@ -298,22 +310,28 @@ class SessionBuilder:
             if last.user_id != snapshot.user_id:
                 continue
             cover = _prefix_cover(last.messages, snapshot.messages)
-            # Strict containment: snapshots are cumulative contexts, so a new
-            # snapshot must fully contain the chain's latest context to join
-            # it. Mere shared prefixes (e.g. only the system prompt) do not
-            # cluster — independent requests share the system template.
-            if cover >= min(len(last.messages), len(snapshot.messages)) and cover > 0:
+            if cover >= len(last.messages) and len(snapshot.messages) > len(last.messages):
                 if cover > best_cover:
                     best_cover = cover
                     best = key
         if best is not None:
             self._sessions[best].append(snapshot)
             self._last_key = best
-        else:
-            key = f"{snapshot.user_id}:{len(self._order)}"
-            self._sessions[key] = [snapshot]
-            self._order.append(key)
-            self._last_key = key
+            return
+        # Duplicate: identical context to an existing chain tail.
+        for key in self._order:
+            last = self._sessions[key][-1]
+            if last.user_id != snapshot.user_id:
+                continue
+            if len(last.messages) == len(snapshot.messages) and _prefix_cover(
+                last.messages, snapshot.messages
+            ) == len(last.messages):
+                self.duplicates += 1
+                return
+        key = f"{snapshot.user_id}:{len(self._order)}"
+        self._sessions[key] = [snapshot]
+        self._order.append(key)
+        self._last_key = key
 
     def sessions(self) -> Iterable[list[Snapshot]]:
         for key in self._order:
@@ -337,8 +355,8 @@ def _prefix_cover(a: list[dict[str, Any]], b: list[dict[str, Any]]) -> int:
 
 
 def _extends(a: list[dict[str, Any]], b: list[dict[str, Any]]) -> bool:
-    """True if b's leading messages contain a's messages entirely."""
-    if len(b) < len(a):
+    """True if b strictly extends a (b contains a's messages, and more)."""
+    if len(b) <= len(a):
         return False
     for x, y in zip(a, b):
         if _compare_key(x) != _compare_key(y):
