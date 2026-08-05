@@ -60,6 +60,7 @@ def sync_day(
     keep_raw: bool = True,
     sample: bool = True,
     per_model: int = 2,
+    force: bool = False,
 ) -> dict[str, int]:
     """Download one day's snapshots, merge sessions, write merged JSONL.
 
@@ -73,6 +74,29 @@ def sync_day(
     if not objects:
         logger.info("sync_day: no objects for %s", date_str)
         return {"date": date_str, "objects": 0, "sessions": 0, "output": None}
+
+    # Incremental skip: if the object count matches the last processed run
+    # (historical dates stop growing), skip the full re-parse.
+    marker_path = config.work_dir / "processed" / f"{date_str}.marker"
+    marker_path.parent.mkdir(parents=True, exist_ok=True)
+    if not force:
+        try:
+            last_count = int(marker_path.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            last_count = -1
+        if last_count == len(objects):
+            logger.info("sync_day: %s up to date (%s objects), skipping", date_str, last_count)
+            return {
+                "date": date_str,
+                "objects": len(objects),
+                "downloaded": 0,
+                "skipped": 0,
+                "failed": 0,
+                "snapshots_parsed": 0,
+                "sessions": 0,
+                "output": str(config.merged_dir / f"{date_str}.jsonl"),
+                "status": "up_to_date",
+            }
 
     raw_dir = config.download_dir / date_str
     raw_dir.mkdir(parents=True, exist_ok=True)
@@ -142,6 +166,9 @@ def sync_day(
             del snapshots  # free memory for the next user
 
     logger.info("sync_day: wrote %s records to %s", session_count, output_path)
+
+    # Mark processed with the object count for incremental skip next run.
+    marker_path.write_text(str(len(objects)), encoding="utf-8")
 
     if sample:
         from oss_loader.sample import sample_day as _sample_day

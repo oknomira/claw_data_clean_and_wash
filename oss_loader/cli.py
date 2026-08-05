@@ -170,8 +170,9 @@ def download(ctx, url, dest, workers, force, max_keys):
 @click.option("--workers", default=16, show_default=True, help="Concurrent downloads")
 @click.option("--max-keys", type=int, default=0, help="Process at most N objects (0 = all)")
 @click.option("--no-sample", is_flag=True, help="Skip per-model review samples")
+@click.option("--force", is_flag=True, help="Re-run even if the date is up to date")
 @click.pass_context
-def sync(ctx, date_str, workers, max_keys, no_sample):
+def sync(ctx, date_str, workers, max_keys, no_sample, force):
     """Download one day, merge sessions, write merged/<date>.jsonl."""
     from oss_loader.sync import sync_day
 
@@ -186,6 +187,7 @@ def sync(ctx, date_str, workers, max_keys, no_sample):
         workers=workers,
         max_keys=max_keys,
         sample=not no_sample,
+        force=force,
     )
     for key, value in sorted(summary.items()):
         click.echo(f"  {key} = {value}")
@@ -214,6 +216,50 @@ def _default_date() -> str:
     from oss_loader.sync import _default_date as _d
 
     return _d()
+
+
+# ── archive ──────────────────────────────────────────────────────────
+
+
+@cli.command()
+@click.option("--date", "date_str", default=None, help="YYYYMMDD (default: today, UTC)")
+@click.option("--keep", is_flag=True, help="Keep originals after archiving")
+@click.pass_context
+def archive(ctx, date_str, keep):
+    """Tar a day's raw snapshots into archive/<date>.tar (uncompressed)."""
+    from oss_loader.archive import archive_day
+
+    cfg = _require_config(ctx)
+    date_str = date_str or _default_date()
+    click.echo(f"Archiving {date_str} ...")
+    summary = archive_day(cfg, date_str, remove_after=not keep)
+    for key, value in sorted(summary.items()):
+        click.echo(f"  {key} = {value}")
+
+
+# ── status ───────────────────────────────────────────────────────────
+
+
+@cli.command()
+@click.option("--date", "date_str", default=None, help="YYYYMMDD (default: all dates)")
+@click.pass_context
+def status(ctx, date_str):
+    """Show per-date download/merge/sample/archive status."""
+    from oss_loader.status import status_report
+
+    cfg = _require_config(ctx)
+    rows = status_report(cfg, date_str)
+    if not rows:
+        click.echo("No data found.")
+        return
+    header = f"{'date':<10} {'raw_files':>10} {'raw_mb':>8} {'sessions':>9} {'merged_mb':>9} {'samples':>8} {'arch_mb':>8}"
+    click.echo(header)
+    for row in rows:
+        click.echo(
+            f"{row['date']:<10} {row['raw_files']:>10} {row['raw_mb']:>8.1f} "
+            f"{row['merged_sessions']:>9} {row['merged_mb']:>9.1f} "
+            f"{row['samples']:>8} {row['archive_mb']:>8.1f}"
+        )
 
 
 # ── helpers ──────────────────────────────────────────────────────────
