@@ -102,6 +102,23 @@ def parse_snapshot(key: str, payload: dict[str, Any]) -> Snapshot:
     )
 
 
+REASONING_KEYS = ("reasoning_content", "reasoning", "reasoning_text", "thinking")
+
+
+def _extract_reasoning(message: dict[str, Any]) -> str:
+    """Extract reasoning text from a message dict.
+
+    Different providers name the field differently (verified across the
+    bucket 2026-08-05): glm-5.2/qwen3.7-plus/kimi-k3 use reasoning_content,
+    u2/u2-med/u2-tts use reasoning.
+    """
+    for key in REASONING_KEYS:
+        value = message.get(key)
+        if value:
+            return _extract_text(value)
+    return ""
+
+
 def _rebuild_output(respose: Any) -> RebuiltTurn | None:
     """Rebuild the final assistant turn from either response shape."""
     if isinstance(respose, list) and respose:
@@ -110,7 +127,7 @@ def _rebuild_output(respose: Any) -> RebuiltTurn | None:
             return None
         return RebuiltTurn(
             answer=rec.get("content") or "",
-            thought=rec.get("reasoning_content") or "",
+            thought=_extract_reasoning(rec),
             tool_calls=rec.get("tool_calls") or [],
             finish_reason=extract_finish_reason(respose),
         )
@@ -123,7 +140,7 @@ def _rebuild_output(respose: Any) -> RebuiltTurn | None:
             return None
         return RebuiltTurn(
             answer=_extract_text(message.get("content")),
-            thought=_extract_text(message.get("reasoning_content")),
+            thought=_extract_reasoning(message),
             tool_calls=message.get("tool_calls") or [],
             finish_reason=(choices[0] or {}).get("finish_reason"),
         )
@@ -279,14 +296,39 @@ def merge_session(snapshots: list[Snapshot]) -> MergedSession:
     thought_by_index: dict[int, str] = {}
     model_by_index: dict[int, str] = {}
 
-    # Align each snapshot's rebuilt output into the final messages.
+    # ── 1. Per-snapshot message reasoning (recall compensation) ──
+    # Reasoning fields live ONLY in the snapshot that produced them: the
+    # request context backfill strips them in later snapshots (verified:
+    # glm has 77k non-empty reasoning_content across snapshots but almost
+    # none in the latest snapshot's messages). Align each snapshot's
+    # reasoning-carrying assistant messages into the final conversation
+    # by text; messages with empty content (pure tool-call turns) are
+    # located by their position within the snapshot (heartbeat rewrites
+    # keep message positions stable, so a small window suffices).
+    for snap in ok_snapshots:
+        for msg_index, m in enumerate(snap.messages):
+            if m.get("role") != "assistant":
+                continue
+            reasoning = _extract_reasoning(m)
+            if not reasoning:
+                continue
+            idx = _find_assistant_index(messages, m.get("content") or "")
+            if idx is None:
+                idx = _find_by_position(messages, snap.messages, msg_index, m)
+            if idx is not None:
+                thought_by_index[idx] = reasoning
+                model_by_index.setdefault(idx, snap.model)
+
+    # ── 2. Rebuilt-output alignment (covers turns with no message-level
+    # reasoning: pure tool-call turns, the latest snapshot's own output).
     for snap in ok_snapshots:
         if snap.rebuilt is None:
             continue
         idx = _align_output(messages, snap)
         if idx is not None:
-            thought_by_index[idx] = snap.rebuilt.thought
-            model_by_index[idx] = snap.model
+            if snap.rebuilt.thought:
+                thought_by_index.setdefault(idx, snap.rebuilt.thought)
+            model_by_index.setdefault(idx, snap.model)
         else:
             # Output not present (e.g. latest snapshot's own output).
             pass
@@ -298,7 +340,12 @@ def merge_session(snapshots: list[Snapshot]) -> MergedSession:
         idx = _find_assistant_index(messages, last_rebuilt.answer)
         if idx is None:
             messages.append(
-                {"role": "assistant", "content": last_rebuilt.answer, "tool_calls": last_rebuilt.tool_calls}
+                {
+                    "role": "assistant",
+                    "content": last_rebuilt.answer,
+                    "reasoning_content": last_rebuilt.thought,
+                    "tool_calls": last_rebuilt.tool_calls,
+                }
             )
             thought_by_index[len(messages) - 1] = last_rebuilt.thought
             model_by_index[len(messages) - 1] = latest.model
@@ -316,6 +363,38 @@ def merge_session(snapshots: list[Snapshot]) -> MergedSession:
         snapshot_count=len(snapshots),
         failed_snapshots=len(snapshots) - len(ok_snapshots),
     )
+
+
+def _find_by_position(
+    messages: list[dict[str, Any]],
+    snap_messages: list[dict[str, Any]],
+    msg_index: int,
+    target: dict[str, Any],
+) -> int | None:
+    """Locate a snapshot message in the final conversation by position.
+
+    The final conversation is the latest snapshot's messages; earlier
+    snapshots are prefixes whose message positions stay stable across
+    rewrites (heartbeat timestamps are rewritten in place, not shifted),
+    so a small window around the snapshot-local index suffices.
+    """
+    if msg_index >= len(messages):
+        return None
+    window = messages[max(0, msg_index - 3) : msg_index + 4]
+    candidates = [
+        (abs(i + max(0, msg_index - 3) - msg_index), i + max(0, msg_index - 3))
+        for i, m in enumerate(window)
+        if m.get("role") == "assistant"
+        and _extract_text(m.get("content")) == _extract_text(target.get("content"))
+    ]
+    if candidates:
+        return min(candidates)[1]
+    # Fall back to reasoning-text match inside the window.
+    target_reasoning = _extract_reasoning(target)
+    for i, m in enumerate(window):
+        if m.get("role") == "assistant" and _extract_reasoning(m) == target_reasoning:
+            return i + max(0, msg_index - 3)
+    return None
 
 
 def _align_output(messages: list[dict[str, Any]], snap: Snapshot) -> int | None:
@@ -353,7 +432,7 @@ def _find_assistant_index(
     '\\n\\n\\n' while the message content is '' (observed for finish_reason
     = tool_calls), and short answers may carry stray newlines.
     """
-    probe = (answer or "").strip()
+    probe = _extract_text(answer).strip()
     if not probe:
         return None
     for i in range(max(0, start), len(messages)):
@@ -442,7 +521,10 @@ def _build_dialog(session: MergedSession) -> list[dict[str, Any]]:
         if anchor is None:
             anchor = {"kind": "User", "User": ""}
         assistant = {
-            "thought": session.thought_by_index.get(index, ""),
+            # Messages carry their own reasoning field for most providers
+            # (glm reasoning_content, u2 reasoning); the rebuilt-thought map
+            # covers the remaining turns (e.g. pure tool-call turns).
+            "thought": _extract_reasoning(message) or session.thought_by_index.get(index, ""),
             "answer": _extract_text(message.get("content")),
             "model": session.model_by_index.get(index, ""),
             "reasoning_effort": "",

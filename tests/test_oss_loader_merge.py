@@ -182,7 +182,13 @@ class TestMergeSession:
         ]
         snap_a = parse_snapshot(
             "a",
-            _chunk_snapshot("a", "u", "t1", [SYS, USER], output={"content": "", "tool_calls": tool_calls}),
+            _chunk_snapshot(
+                "a",
+                "u",
+                "t1",
+                [SYS, USER],
+                output={"content": "", "reasoning_content": "tool reasoning", "tool_calls": tool_calls},
+            ),
         )
         # next snapshot contains the assistant turn with the same tool call
         snap_b = parse_snapshot(
