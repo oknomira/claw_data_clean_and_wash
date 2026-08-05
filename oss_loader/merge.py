@@ -64,6 +64,11 @@ class Snapshot:
     tools: list[dict[str, Any]] = field(default_factory=list)
     rebuilt: RebuiltTurn | None = None
     system_prompt: str = ""
+    # Lightweight alignment entries (msg_index, content_text, reasoning)
+    # extracted by SessionBuilder._release; full messages are dropped
+    # after clustering to bound memory on big users.
+    _entries: list[tuple[int, str, str]] = field(default_factory=list)
+    _msg_count: int = 0
 
     @property
     def ok(self) -> bool:
@@ -294,13 +299,20 @@ class SessionBuilder:
         requests with shared context (e.g. same system + first user turn)
         get absorbed into a long session and the session record is
         replaced by the short one.
+
+        After routing, the snapshot's full messages are released (memory:
+        big users hold tens of thousands of snapshots; see
+        _extract_lightweight) - merge_session reconstructs what it needs
+        from the lightweight entries plus a re-read of the latest snapshot.
         """
         # Fast path: the last touched chain, if this snapshot strictly
-        # extends it.
+        # extends it. The new snapshot becomes the chain tail (kept in
+        # full); the previous tail is released.
         if self._last_key is not None:
             last = self._sessions[self._last_key][-1]
             if last.user_id == snapshot.user_id and _extends(last.messages, snapshot.messages):
                 self._sessions[self._last_key].append(snapshot)
+                self._release_old_tail(self._last_key)
                 return
         # Slow path: scan candidate chains for strict containment.
         best: str | None = None
@@ -317,6 +329,7 @@ class SessionBuilder:
         if best is not None:
             self._sessions[best].append(snapshot)
             self._last_key = best
+            self._release_old_tail(best)
             return
         # Duplicate: identical context to an existing chain tail.
         for key in self._order:
@@ -327,11 +340,46 @@ class SessionBuilder:
                 last.messages, snapshot.messages
             ) == len(last.messages):
                 self.duplicates += 1
+                self._release(snapshot)
                 return
         key = f"{snapshot.user_id}:{len(self._order)}"
         self._sessions[key] = [snapshot]
         self._order.append(key)
         self._last_key = key
+
+    def _release_old_tail(self, key: str) -> None:
+        """Release the chain's previous tail (it is no longer compared)."""
+        if len(self._sessions[key]) >= 2:
+            self._release(self._sessions[key][-2])
+
+    @staticmethod
+    def _release(snapshot: Snapshot) -> None:
+        """Extract lightweight alignment entries, then drop full messages.
+
+        A big user holds 10k+ snapshots each with hundreds/thousands of
+        messages; keeping them all in memory peaked at ~47GB (OOM-killed
+        on a 54GB box). The lightweight entries carry everything
+        merge_session needs except the latest snapshot's context, which
+        sync re-reads from disk. Chain tails are kept in full (they are
+        compared against incoming snapshots); only replaced tails are
+        released.
+        """
+        if snapshot.messages is None:
+            return
+        snapshot._msg_count = len(snapshot.messages)
+        entries = []
+        for msg_index, m in enumerate(snapshot.messages):
+            if m.get("role") != "assistant":
+                continue
+            entries.append(
+                (
+                    msg_index,
+                    _extract_text(m.get("content")),
+                    _extract_reasoning(m),
+                )
+            )
+        snapshot._entries = entries
+        snapshot.messages = None
 
     def sessions(self) -> Iterable[list[Snapshot]]:
         for key in self._order:
@@ -429,13 +477,15 @@ def merge_session(snapshots: list[Snapshot]) -> MergedSession:
     # Per-turn model coverage for ALL assistant turns (decision #18):
     # the model_by_index map must not be limited to reasoning-carrying
     # turns, otherwise 97.6% of dialog turns end up with an empty model.
+    # Snapshots are prefixes of the final conversation with stable message
+    # positions (heartbeat rewrites rewrite in place, not shift), so the
+    # snapshot-local index maps directly - no per-message search.
+    # Uses lightweight entries (full messages are released after
+    # clustering; see SessionBuilder._release).
     for snap in ok_snapshots:
-        for msg_index, m in enumerate(snap.messages):
-            if m.get("role") != "assistant":
-                continue
-            idx = _align_message(messages, snap.messages, msg_index, m)
-            if idx is not None:
-                model_by_index.setdefault(idx, snap.model)
+        for msg_index, _, _ in _snapshot_entries(snap):
+            if msg_index < len(messages):
+                model_by_index.setdefault(msg_index, snap.model)
 
     # ── 1. Per-snapshot reasoning recall (thought) ──
     # Reasoning fields live ONLY in the snapshot that produced them: the
@@ -444,14 +494,13 @@ def merge_session(snapshots: list[Snapshot]) -> MergedSession:
     # none in the latest snapshot's messages). Align each snapshot's
     # reasoning-carrying assistant messages into the final conversation.
     for snap in ok_snapshots:
-        for msg_index, m in enumerate(snap.messages):
-            if m.get("role") != "assistant":
-                continue
-            reasoning = _extract_reasoning(m)
+        for msg_index, content_text, reasoning in _snapshot_entries(snap):
             if not reasoning:
                 continue
-            idx = _align_message(messages, snap.messages, msg_index, m)
-            if idx is not None:
+            idx = msg_index
+            if idx >= len(messages) or _extract_text(messages[idx].get("content")) != content_text:
+                idx = _find_assistant_index(messages, content_text)
+            if idx is not None and idx < len(messages):
                 thought_by_index[idx] = reasoning
 
     # ── 2. Rebuilt-output alignment (covers turns with no message-level
@@ -501,6 +550,27 @@ def merge_session(snapshots: list[Snapshot]) -> MergedSession:
         snapshot_count=len(snapshots),
         failed_snapshots=len(snapshots) - len(ok_snapshots),
     )
+
+
+def _snapshot_entries(snap: Snapshot) -> list[tuple[int, str, str]]:
+    """Alignment entries for a snapshot (lightweight post-release, or a
+    full scan for snapshots that never went through SessionBuilder)."""
+    if snap._entries:
+        return snap._entries
+    if snap.messages is None:
+        return []  # released with no entries (empty context)
+    entries = []
+    for msg_index, m in enumerate(snap.messages):
+        if m.get("role") != "assistant":
+            continue
+        entries.append(
+            (
+                msg_index,
+                _extract_text(m.get("content")),
+                _extract_reasoning(m),
+            )
+        )
+    return entries
 
 
 def _align_message(
@@ -563,13 +633,14 @@ def _align_output(messages: list[dict[str, Any]], snap: Snapshot) -> int | None:
     rebuilt = snap.rebuilt
     if rebuilt is None:
         return None
+    start = snap._msg_count if snap.messages is None else len(snap.messages)
     if rebuilt.answer.strip():
-        idx = _find_assistant_index(messages, rebuilt.answer, start=len(snap.messages))
+        idx = _find_assistant_index(messages, rebuilt.answer, start=start)
         if idx is not None:
             return idx
     ids = sorted(tc.get("id") for tc in rebuilt.tool_calls if tc.get("id"))
     if ids:
-        for i in range(len(snap.messages), len(messages)):
+        for i in range(start, len(messages)):
             m = messages[i]
             if m.get("role") != "assistant":
                 continue

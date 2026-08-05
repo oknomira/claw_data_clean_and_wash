@@ -33,6 +33,17 @@ def _user_id_of(key: str) -> str:
     return parts[3] if len(parts) > 3 else ""
 
 
+def _reload_messages(raw_dir: Path, key: str) -> list[dict]:
+    """Re-read a snapshot's request messages from disk (post-release)."""
+    local = raw_dir / key.rsplit("/", 1)[-1]
+    try:
+        payload = json.loads(local.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        logger.warning("sync_day: reload error %s: %s", key, exc)
+        return []
+    return (payload.get("request_param") or {}).get("messages") or []
+
+
 def _group_objects_by_user(objects: list[ObjectInfo]) -> list[tuple[str, list[ObjectInfo]]]:
     """Group objects by user_id, preserving key order within each user."""
     groups: list[tuple[str, list[ObjectInfo]]] = []
@@ -124,12 +135,13 @@ def sync_day(
         debug_mode = False
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if not debug_mode and output_path.exists():
-        # Backup the previous production output before overwriting it
-        # (belt and braces: a failed/debug run must never destroy data).
+        # Backup the previous production output before overwriting it.
+        # rename is atomic and O(1) (unlike copy2, which half-writes a
+        # multi-GB file if the process is killed mid-copy).
         backup_path = output_path.with_suffix(".jsonl.bak")
-        import shutil
-
-        shutil.copy2(output_path, backup_path)
+        if backup_path.exists():
+            backup_path.unlink()
+        output_path.rename(backup_path)
     with open(output_path, "w", encoding="utf-8") as out_f:
         for group_index, (user_id, keys) in enumerate(groups, start=1):
             if group_index % 20 == 0 or group_index == len(groups):
@@ -180,7 +192,15 @@ def sync_day(
                 builder.add(snap)
             duplicates_total += builder.duplicates
             for session in builder.sessions():
-                merged = merge_session(list(session))
+                chain = list(session)
+                # merge_session merges over the ok snapshots (code==0);
+                # its 'latest' is the last ok snapshot. Re-read that one's
+                # context - full messages were released after clustering.
+                ok_chain = [s for s in chain if s.ok] or chain
+                latest = ok_chain[-1]
+                if latest.messages is None:
+                    latest.messages = _reload_messages(raw_dir, latest.key)
+                merged = merge_session(chain)
                 record = to_unisound_record(merged)
                 if not record["dialog"]:
                     # Unisound requires dialog non-empty; skip degenerate sessions.
