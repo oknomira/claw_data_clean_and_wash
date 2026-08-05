@@ -80,6 +80,7 @@ TOS 对象流 ──下载并发──▶ 解析重建 ──▶ 会话累积(�
    - **status**：`oss-loader status [--date]`，各日期 raw/merged/samples/archive 状态。
    - **增量跳过**：`work/processed/<date>.marker` 记录已处理对象数，对象数不变（历史日期）跳过全量重解析，`--force` 重跑；当天数据增长时每次重跑全量解析（~5 分钟可接受）。
    - 吞吐调优评估：解析 ThreadPool 仅 1.3x（GIL 限制），收益不抵复杂度，未实施。
+   - **实测计时**（20260804 全量重跑，930.6s = 15.5 分钟）：list 81.1s（8.7%）/ parse 286.6s（30.8%）/ merge_write 534.3s（57.4%，最大头）/ sample 24.4s / download 4.2s（全 skip）。优化应优先 merge_write（聚类+合并）与 parse。
 4. M4（后期）：manydata 交付路径 + rsync 同步服务
 
 ## M3：人工 review 抽样机制（2026-08-05 新增）
