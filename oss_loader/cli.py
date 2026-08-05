@@ -148,7 +148,7 @@ def download(ctx, url, dest, workers, force, max_keys):
             click.echo(f"  [{done}/{total}] {key.rsplit('/', 1)[-1]}")
 
     stats = client.download(
-        (o.key for o in objects),
+        objects,
         dest_dir,
         workers=workers,
         checkpoint_dir=cfg.work_dir / "download_checkpoints",
@@ -191,6 +191,10 @@ def sync(ctx, date_str, workers, max_keys, no_sample, force):
     )
     for key, value in sorted(summary.items()):
         click.echo(f"  {key} = {value}")
+    if summary.get("status") == "incomplete":
+        click.echo("ERROR: day not fully processed (download/parse failures); "
+                   "marker NOT written - re-run to retry", err=True)
+        sys.exit(1)
 
 
 # ── sample ───────────────────────────────────────────────────────────

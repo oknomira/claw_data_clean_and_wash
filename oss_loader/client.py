@@ -110,7 +110,7 @@ class TosClient:
 
     def download(
         self,
-        keys: Iterable[str],
+        objects: Iterable[ObjectInfo],
         dest_dir: Path,
         *,
         workers: int = 16,
@@ -123,7 +123,9 @@ class TosClient:
 
         Checkpoint: each object's completion is recorded under checkpoint_dir
         as a marker file; interrupted runs skip already-downloaded objects.
-        Failed objects are retried with backoff and reported in stats.
+        The downloaded byte count is verified against the remote object size
+        before a completion marker is written (truncated transfers must not
+        be treated as complete). Failed objects are retried with backoff.
         """
         stats = DownloadStats()
         dest_dir = Path(dest_dir)
@@ -131,7 +133,8 @@ class TosClient:
         dest_dir.mkdir(parents=True, exist_ok=True)
         checkpoint_dir.mkdir(parents=True, exist_ok=True)
 
-        def _one(key: str) -> tuple[str, str | None]:
+        def _one(obj: ObjectInfo) -> tuple[str, str | None]:
+            key = obj.key
             target = dest_dir / key.rsplit("/", 1)[-1]
             marker = checkpoint_dir / f"{key.replace('/', '__')}.ok"
             if marker.exists() and target.exists() and not force:
@@ -149,6 +152,8 @@ class TosClient:
                     close = getattr(resp, "close", None)
                     if close:
                         close()
+                    if target.stat().st_size != obj.size:
+                        return key, f"size mismatch ({target.stat().st_size} != {obj.size})"
                     marker.write_text("ok\n")
                     return key, None
                 except Exception as exc:  # noqa: BLE001 - retry any transport error
@@ -160,7 +165,7 @@ class TosClient:
             return key, "unreachable"
 
         with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-            futures = {pool.submit(_one, key): key for key in keys}
+            futures = {pool.submit(_one, obj): obj.key for obj in objects}
             for idx, future in enumerate(as_completed(futures), start=1):
                 key, error = future.result()
                 if error == "skip":

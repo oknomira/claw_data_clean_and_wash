@@ -14,7 +14,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from oss_loader.client import TosClient
+from oss_loader.client import ObjectInfo, TosClient
 from oss_loader.config import LoaderConfig
 from oss_loader.merge import SessionBuilder, merge_session, parse_snapshot, to_unisound_record
 
@@ -33,19 +33,19 @@ def _user_id_of(key: str) -> str:
     return parts[3] if len(parts) > 3 else ""
 
 
-def _group_keys_by_user(keys: list[str]) -> list[tuple[str, list[str]]]:
-    """Group object keys by user_id, preserving key order within each user."""
-    groups: list[tuple[str, list[str]]] = []
-    current: list[str] = []
+def _group_objects_by_user(objects: list[ObjectInfo]) -> list[tuple[str, list[ObjectInfo]]]:
+    """Group objects by user_id, preserving key order within each user."""
+    groups: list[tuple[str, list[ObjectInfo]]] = []
+    current: list[ObjectInfo] = []
     current_user = None
-    for key in keys:
-        user = _user_id_of(key)
+    for obj in objects:
+        user = _user_id_of(obj.key)
         if user != current_user:
             if current:
                 groups.append((current_user, current))
             current_user = user
             current = []
-        current.append(key)
+        current.append(obj)
     if current:
         groups.append((current_user, current))
     return groups
@@ -104,12 +104,13 @@ def sync_day(
 
     raw_dir = config.download_dir / date_str
     raw_dir.mkdir(parents=True, exist_ok=True)
-    groups = _group_keys_by_user([o.key for o in objects])
+    groups = _group_objects_by_user(objects)
 
     session_count = 0
     downloaded_total = 0
     skipped_total = 0
     failed_total = 0
+    parse_errors = 0
     parsed_total = 0
 
     # Debug mode (max_keys) must never overwrite the production merged file
@@ -141,7 +142,7 @@ def sync_day(
             # ── download this user's objects ──
             _t = time.perf_counter()
             stats = client.download(
-                keys,
+                objects,
                 raw_dir,
                 workers=workers,
                 checkpoint_dir=config.work_dir / "download_checkpoints",
@@ -154,15 +155,18 @@ def sync_day(
             # ── parse + merge this user's snapshots, then drop them ──
             _t = time.perf_counter()
             snapshots = []
-            for key in keys:
+            for obj in objects:
+                key = obj.key
                 local = raw_dir / key.rsplit("/", 1)[-1]
                 if not local.exists():
                     logger.warning("sync_day: missing local file for %s", key)
+                    parse_errors += 1
                     continue
                 try:
                     payload = json.loads(local.read_text(encoding="utf-8"))
                 except (json.JSONDecodeError, OSError) as exc:
                     logger.warning("sync_day: parse error %s: %s", key, exc)
+                    parse_errors += 1
                     continue
                 snapshots.append(parse_snapshot(key, payload))
             timings["parse"] = timings.get("parse", 0.0) + time.perf_counter() - _t
@@ -192,8 +196,11 @@ def sync_day(
     logger.info("sync_day: wrote %s records to %s", session_count, output_path)
 
     # Mark processed with the object count for incremental skip next run
-    # (skipped in debug mode).
-    if not debug_mode:
+    # (skipped in debug mode). NEVER mark a day processed when any download
+    # or parse failed: a flaky external link must not silently make the
+    # day's sessions permanently disappear (they'd be skipped forever).
+    incomplete = failed_total > 0 or parse_errors > 0
+    if not debug_mode and not incomplete:
         marker_path.write_text(str(len(objects)), encoding="utf-8")
 
     if sample and not debug_mode:
@@ -216,8 +223,10 @@ def sync_day(
         "downloaded": downloaded_total,
         "skipped": skipped_total,
         "failed": failed_total,
+        "parse_errors": parse_errors,
         "snapshots_parsed": parsed_total,
         "sessions": session_count,
         "output": str(output_path),
+        "status": "incomplete" if incomplete else "completed",
         "timing_seconds": {k: round(v, 1) for k, v in sorted(timings.items())},
     }
