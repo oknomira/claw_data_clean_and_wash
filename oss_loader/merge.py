@@ -398,15 +398,33 @@ def merge_session(snapshots: list[Snapshot]) -> MergedSession:
     thought_by_index: dict[int, str] = {}
     model_by_index: dict[int, str] = {}
 
-    # ── 1. Per-snapshot message reasoning (recall compensation) ──
+    # ── 1. Per-snapshot alignment: every assistant turn gets its source
+    # snapshot's model; reasoning-carrying turns also get their thought. ──
     # Reasoning fields live ONLY in the snapshot that produced them: the
     # request context backfill strips them in later snapshots (verified:
     # glm has 77k non-empty reasoning_content across snapshots but almost
     # none in the latest snapshot's messages). Align each snapshot's
-    # reasoning-carrying assistant messages into the final conversation
-    # by text; messages with empty content (pure tool-call turns) are
-    # located by their position within the snapshot (heartbeat rewrites
-    # keep message positions stable, so a small window suffices).
+    # assistant messages into the final conversation by text; messages
+    # with empty content (pure tool-call turns) are located by their
+    # position within the snapshot (heartbeat rewrites keep message
+    # positions stable, so a small window suffices).
+    # Per-turn model coverage for ALL assistant turns (decision #18):
+    # the model_by_index map must not be limited to reasoning-carrying
+    # turns, otherwise 97.6% of dialog turns end up with an empty model.
+    for snap in ok_snapshots:
+        for msg_index, m in enumerate(snap.messages):
+            if m.get("role") != "assistant":
+                continue
+            idx = _align_message(messages, snap.messages, msg_index, m)
+            if idx is not None:
+                model_by_index.setdefault(idx, snap.model)
+
+    # ── 1. Per-snapshot reasoning recall (thought) ──
+    # Reasoning fields live ONLY in the snapshot that produced them: the
+    # request context backfill strips them in later snapshots (verified:
+    # glm has 77k non-empty reasoning_content across snapshots but almost
+    # none in the latest snapshot's messages). Align each snapshot's
+    # reasoning-carrying assistant messages into the final conversation.
     for snap in ok_snapshots:
         for msg_index, m in enumerate(snap.messages):
             if m.get("role") != "assistant":
@@ -414,15 +432,15 @@ def merge_session(snapshots: list[Snapshot]) -> MergedSession:
             reasoning = _extract_reasoning(m)
             if not reasoning:
                 continue
-            idx = _find_assistant_index(messages, m.get("content") or "")
-            if idx is None:
-                idx = _find_by_position(messages, snap.messages, msg_index, m)
+            idx = _align_message(messages, snap.messages, msg_index, m)
             if idx is not None:
                 thought_by_index[idx] = reasoning
-                model_by_index.setdefault(idx, snap.model)
 
     # ── 2. Rebuilt-output alignment (covers turns with no message-level
     # reasoning: pure tool-call turns, the latest snapshot's own output).
+    # The aligned turn IS this snapshot's output, so its model is the
+    # snapshot's model (the same message in a later snapshot's context is
+    # only a backfilled copy and must not override it).
     for snap in ok_snapshots:
         if snap.rebuilt is None:
             continue
@@ -430,27 +448,27 @@ def merge_session(snapshots: list[Snapshot]) -> MergedSession:
         if idx is not None:
             if snap.rebuilt.thought:
                 thought_by_index.setdefault(idx, snap.rebuilt.thought)
-            model_by_index.setdefault(idx, snap.model)
+            model_by_index[idx] = snap.model
         else:
             # Output not present (e.g. latest snapshot's own output).
             pass
-    # Append the latest rebuilt output as the final assistant turn if it is
-    # not already present in the conversation (answer empty but tool_calls
-    # present still counts as a turn).
+    # Append the latest rebuilt output as the final assistant turn.
+    # It is the output of the latest request, so it cannot already be in
+    # the request context; a presence check would wrongly drop it whenever
+    # the answer text repeats an earlier turn (M1). An empty answer with
+    # tool_calls still counts as a turn.
     last_rebuilt = latest.rebuilt
     if last_rebuilt is not None and (last_rebuilt.answer.strip() or last_rebuilt.tool_calls):
-        idx = _find_assistant_index(messages, last_rebuilt.answer)
-        if idx is None:
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": last_rebuilt.answer,
-                    "reasoning_content": last_rebuilt.thought,
-                    "tool_calls": last_rebuilt.tool_calls,
-                }
-            )
-            thought_by_index[len(messages) - 1] = last_rebuilt.thought
-            model_by_index[len(messages) - 1] = latest.model
+        messages.append(
+            {
+                "role": "assistant",
+                "content": last_rebuilt.answer,
+                "reasoning_content": last_rebuilt.thought,
+                "tool_calls": last_rebuilt.tool_calls,
+            }
+        )
+        thought_by_index[len(messages) - 1] = last_rebuilt.thought
+        model_by_index[len(messages) - 1] = latest.model
 
     models = [s.model for s in ok_snapshots if s.model]
     return MergedSession(
@@ -465,6 +483,24 @@ def merge_session(snapshots: list[Snapshot]) -> MergedSession:
         snapshot_count=len(snapshots),
         failed_snapshots=len(snapshots) - len(ok_snapshots),
     )
+
+
+def _align_message(
+    messages: list[dict[str, Any]],
+    snap_messages: list[dict[str, Any]],
+    msg_index: int,
+    target: dict[str, Any],
+) -> int | None:
+    """Align a snapshot message into the final conversation.
+
+    Position-window first (O(1): heartbeat rewrites keep message positions
+    stable, and repeated contents elsewhere in the session must not capture
+    the alignment - M3), then exact-text search as a fallback.
+    """
+    idx = _find_by_position(messages, snap_messages, msg_index, target)
+    if idx is not None:
+        return idx
+    return _find_assistant_index(messages, target.get("content") or "")
 
 
 def _find_by_position(
