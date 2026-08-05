@@ -74,7 +74,12 @@ TOS 对象流 ──下载并发──▶ 解析重建 ──▶ 会话累积(�
 2. ✅ M2（2026-08-04 完成）：sync 最小闭环：下载 → 双格式重建 → 前缀聚类（贪心 O(1) 快路径 + 心跳归一化）→ thought/model 对齐（文本 + tool_call ID）→ 每日 JSONL 流式落盘。全量 20260804：74,287 对象 → 34,683 会话 → 2.78GB，~18 分钟；9 种模型（u2/glm-5.2/kimi-k3/u2-med/qwen3.7-plus...）；thought 轮 21k（纯工具轮靠 tool_call ID 对齐）；空 dialog 0。
    - 实测网络：外网跨地域 ~1MB/s（16 并发），并发 32+ 读超时 → socket 超时调至 300s。
    - 性能教训：SDK download_file checkpoint 机制对小对象开销大（慢 15 倍）→ 自研流式落盘 + 对象级 marker；records 全量累积会内存爆炸 → 边 merge 边写；聚类 O(n²) → 贪心最后活跃链。
-3. M3：**人工 review 抽样**（每模型 1-2 条平均长度样本单独存储）+ 归档/状态命令 + 增量处理标记（只解析新快照）+ 吞吐调优
+3. ✅ M3（2026-08-05 完成）：
+   - **人工 review 抽样**：`oss-loader sample --date [--per-model N]`，每模型抽 dialog 轮数最接近中位数的 N 条，存 `samples/<date>/<model>-<n>.json` + manifest.json；sync 顺带生成（`--no-sample` 关闭）。20260804 实测：8 模型 15 样本。
+   - **archive**：`oss-loader archive --date`，按日 tar（不压缩）原始快照，成员数校验后删除原文件；幂等。
+   - **status**：`oss-loader status [--date]`，各日期 raw/merged/samples/archive 状态。
+   - **增量跳过**：`work/processed/<date>.marker` 记录已处理对象数，对象数不变（历史日期）跳过全量重解析，`--force` 重跑；当天数据增长时每次重跑全量解析（~5 分钟可接受）。
+   - 吞吐调优评估：解析 ThreadPool 仅 1.3x（GIL 限制），收益不抵复杂度，未实施。
 4. M4（后期）：manydata 交付路径 + rsync 同步服务
 
 ## M3：人工 review 抽样机制（2026-08-05 新增）
