@@ -144,6 +144,10 @@ def sync_day(
         output_path.rename(backup_path)
     with open(output_path, "w", encoding="utf-8") as out_f:
         for group_index, (user_id, keys) in enumerate(groups, start=1):
+            if group_index % 10 == 0:
+                # Periodic flush: an OOM kill must not lose an entire
+                # day's merged output to Python's block buffering.
+                out_f.flush()
             if group_index % 20 == 0 or group_index == len(groups):
                 logger.info(
                     "sync_day: progress user=%s %d/%d sessions=%d",
@@ -228,6 +232,7 @@ def sync_day(
                 out_f.write(json.dumps(record, ensure_ascii=False) + "\n")
                 session_count += 1
             timings["merge_write"] = timings.get("merge_write", 0.0) + time.perf_counter() - _t
+        out_f.flush()
 
     logger.info("sync_day: wrote %s records to %s", session_count, output_path)
 
