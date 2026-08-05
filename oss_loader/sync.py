@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -68,7 +69,10 @@ def sync_day(
     """
     prefix = f"{DATA_ROOT}/{date_str}/"
     logger.info("sync_day: prefix=%s workers=%s", prefix, workers)
+    timings: dict[str, float] = {}
+    _t = time.perf_counter()
     objects, _ = client.list_objects(prefix, limit=max_keys or 10_000_000)
+    timings["list"] = time.perf_counter() - _t
     if max_keys:
         objects = objects[:max_keys]
     if not objects:
@@ -121,17 +125,20 @@ def sync_day(
                     session_count,
                 )
             # ── download this user's objects ──
+            _t = time.perf_counter()
             stats = client.download(
                 keys,
                 raw_dir,
                 workers=workers,
                 checkpoint_dir=config.work_dir / "download_checkpoints",
             )
+            timings["download"] = timings.get("download", 0.0) + time.perf_counter() - _t
             downloaded_total += stats.succeeded
             skipped_total += stats.skipped
             failed_total += len(stats.failed)
 
             # ── parse + merge this user's snapshots, then drop them ──
+            _t = time.perf_counter()
             snapshots = []
             for key in keys:
                 local = raw_dir / key.rsplit("/", 1)[-1]
@@ -144,9 +151,11 @@ def sync_day(
                     logger.warning("sync_day: parse error %s: %s", key, exc)
                     continue
                 snapshots.append(parse_snapshot(key, payload))
+            timings["parse"] = timings.get("parse", 0.0) + time.perf_counter() - _t
             parsed_total += len(snapshots)
             snapshots.sort(key=lambda s: (s.request_time or "", s.key))
 
+            _t = time.perf_counter()
             builder = SessionBuilder()
             for snap in snapshots:
                 builder.add(snap)
@@ -163,6 +172,7 @@ def sync_day(
                     continue
                 out_f.write(json.dumps(record, ensure_ascii=False) + "\n")
                 session_count += 1
+            timings["merge_write"] = timings.get("merge_write", 0.0) + time.perf_counter() - _t
             del snapshots  # free memory for the next user
 
     logger.info("sync_day: wrote %s records to %s", session_count, output_path)
@@ -173,7 +183,9 @@ def sync_day(
     if sample:
         from oss_loader.sample import sample_day as _sample_day
 
+        _t = time.perf_counter()
         _sample_day(config, date_str, per_model=per_model)
+        timings["sample"] = time.perf_counter() - _t
 
     if not keep_raw:
         for obj in objects:
@@ -181,6 +193,7 @@ def sync_day(
             if local.exists():
                 local.unlink()
 
+    timings["total"] = sum(timings.values())
     return {
         "date": date_str,
         "objects": len(objects),
@@ -190,4 +203,5 @@ def sync_day(
         "snapshots_parsed": parsed_total,
         "sessions": session_count,
         "output": str(output_path),
+        "timing_seconds": {k: round(v, 1) for k, v in sorted(timings.items())},
     }

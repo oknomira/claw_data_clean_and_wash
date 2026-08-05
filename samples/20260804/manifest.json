@@ -5,122 +5,34 @@
     {
       "model": "glm-5.2",
       "file": "glm-5.2-1.json",
-      "id": "9495c025-aea0-4139-b153-a37b64e1777d",
-      "turns": 70,
-      "median_turns": 70,
-      "source_line": 661
+      "id": "0546279f-69c0-43dd-ad43-cb468803b29d",
+      "turns": 399,
+      "median_turns": 399,
+      "source_line": 25
     },
     {
       "model": "glm-5.2",
       "file": "glm-5.2-2.json",
-      "id": "8efcba5c-c29b-4a4b-89e9-7d45d89a2998",
-      "turns": 70,
-      "median_turns": 70,
-      "source_line": 1026
-    },
-    {
-      "model": "kimi-k3",
-      "file": "kimi-k3-1.json",
-      "id": "93416a6e-3d51-4c9d-a29b-7ea6c98c75f4",
-      "turns": 1,
-      "median_turns": 1,
-      "source_line": 1074
-    },
-    {
-      "model": "kimi-k3",
-      "file": "kimi-k3-2.json",
-      "id": "c21070ab-0c1a-4e29-8553-cc179a4da0fe",
-      "turns": 1,
-      "median_turns": 1,
-      "source_line": 1082
-    },
-    {
-      "model": "qwen3.7-plus",
-      "file": "qwen3.7-plus-1.json",
-      "id": "25bded5f-4ada-4ffd-83b2-ef3b507f77cd",
-      "turns": 1,
-      "median_turns": 1,
-      "source_line": 18667
-    },
-    {
-      "model": "qwen3.7-plus",
-      "file": "qwen3.7-plus-2.json",
-      "id": "6c263db6-1517-4e46-a52c-a716e365f3ea",
-      "turns": 1,
-      "median_turns": 1,
-      "source_line": 18668
-    },
-    {
-      "model": "u1-insuremed",
-      "file": "u1-insuremed-1.json",
-      "id": "247bd84f-fdbe-428b-80a0-accd79bf48c6",
-      "turns": 6,
-      "median_turns": 6,
-      "source_line": 29492
-    },
-    {
-      "model": "u1-insuremed",
-      "file": "u1-insuremed-2.json",
-      "id": "c2dd099e-6ccd-4053-9805-5aa717a38eee",
-      "turns": 1,
-      "median_turns": 6,
-      "source_line": 29493
+      "id": "0d8c9601-4b3d-4a91-b360-e0a025d6a03a",
+      "turns": 401,
+      "median_turns": 399,
+      "source_line": 26
     },
     {
       "model": "u2",
       "file": "u2-1.json",
-      "id": "e328e53d-23da-4757-b2c7-3be0e984f7e8",
-      "turns": 4,
-      "median_turns": 4,
-      "source_line": 671
+      "id": "1a281a69-07ec-40c9-8ff5-a44d67f30f96",
+      "turns": 1,
+      "median_turns": 1,
+      "source_line": 8
     },
     {
       "model": "u2",
       "file": "u2-2.json",
-      "id": "2153ca2f-c671-40d9-b0c0-466e2affc2e9",
-      "turns": 4,
-      "median_turns": 4,
-      "source_line": 792
-    },
-    {
-      "model": "u2-med",
-      "file": "u2-med-1.json",
-      "id": "648c8eb2-346e-489e-ba4b-4a63c07ea7b7",
+      "id": "086267c5-0cf2-4bae-b136-4237aff749c9",
       "turns": 1,
       "median_turns": 1,
-      "source_line": 1688
-    },
-    {
-      "model": "u2-med",
-      "file": "u2-med-2.json",
-      "id": "c2509bcf-1b15-4827-8a72-4748f5ec4f92",
-      "turns": 1,
-      "median_turns": 1,
-      "source_line": 1689
-    },
-    {
-      "model": "u2-preview",
-      "file": "u2-preview-1.json",
-      "id": "e37839db-bb00-4d6f-9243-61b1e9a5ac44",
-      "turns": 1,
-      "median_turns": 1,
-      "source_line": 17249
-    },
-    {
-      "model": "u2-preview",
-      "file": "u2-preview-2.json",
-      "id": "ae176bb8-8e79-4938-bc47-e8f2fefaca37",
-      "turns": 1,
-      "median_turns": 1,
-      "source_line": 17250
-    },
-    {
-      "model": "u2-tts",
-      "file": "u2-tts-1.json",
-      "id": "90cdf1c0-75e1-4af1-a0fb-950ebf418351",
-      "turns": 2,
-      "median_turns": 2,
-      "source_line": 13316
+      "source_line": 17
     }
   ]
 }
