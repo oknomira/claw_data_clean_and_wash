@@ -43,14 +43,25 @@ def sample_day(
                 (line_number, len(record.get("dialog") or []))
             )
 
-    # ── pick representatives closest to median turns ──
+    # ── pick representatives: median-length + one longer sample ──
+    # A pure median pick yields only single-turn requests for models whose
+    # sessions are mostly short (kimi-k3 median = 1 turn), which hides any
+    # real interaction structure. So the 2nd sample is drawn near p75.
     chosen: dict[str, list[tuple[int, int, int]]] = defaultdict(list)
     for model, entries in index.items():
         ordered = sorted(entries, key=lambda e: e[1])
-        median_turns = ordered[len(ordered) // 2][1]
+        n = len(ordered)
+        median_turns = ordered[n // 2][1]
         ordered.sort(key=lambda e: (abs(e[1] - median_turns), e[1]))
-        for line_number, turns in ordered[:per_model]:
+        for line_number, turns in ordered[: max(1, per_model - 1)]:
             chosen[model].append((line_number, turns, median_turns))
+        if per_model > 1 and n > 1:
+            p75 = ordered[-1][1] if n < 4 else ordered[min(n - 1, int(n * 0.75))][1]
+            # avoid picking the same sample twice when n is tiny
+            candidates = [e for e in entries if e not in {tuple(x[:2]) for x in chosen[model]}]
+            if candidates:
+                line_number, turns = min(candidates, key=lambda e: abs(e[1] - p75))
+                chosen[model].append((line_number, turns, median_turns))
 
     # ── pass 2: fetch chosen lines and write samples ──
     samples_dir = config.samples_dir / date_str

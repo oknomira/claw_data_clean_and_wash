@@ -334,6 +334,17 @@ class TestToUnisoundRecord:
         record = to_unisound_record(merge_session([snap]))
         assert record["task_describe"] == "api_log"
 
+    def test_tools_direct_format(self):
+        """glm-style direct tools {name, description, input_schema}."""
+        tools = [
+            {"name": "Agent", "description": "d", "input_schema": {"type": "object", "properties": {}}}
+        ]
+        payload = _chunk_snapshot("a", "u", "t1", [SYS, USER], output={"content": "Hi!"})
+        payload["request_param"]["tools"] = tools
+        snap = parse_snapshot("a", payload)
+        record = to_unisound_record(merge_session([snap]))
+        assert record["tools"] == [{"name": "Agent", "parameters": {"type": "object", "properties": {}}}]
+
     def test_tools_converted(self):
         tools = [
             {"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}

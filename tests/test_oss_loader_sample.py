@@ -51,9 +51,9 @@ class TestSampleDay:
         manifest = json.loads((cfg.samples_dir / "20260804" / "manifest.json").read_text())
         files = [s["file"] for s in manifest["samples"]]
         assert "m-1.json" in files and "m-2.json" in files
-        # closest to median 10 by |turns - 10|: 10 (0), 2 (8), 1 (9) ...
+        # median pick: 10; p75 pick: 20 (longer interaction sample)
         turns = sorted(s["turns"] for s in manifest["samples"])
-        assert turns == [2, 10]
+        assert turns == [10, 20]
 
     def test_fewer_than_per_model_takes_all(self, tmp_path: Path):
         cfg = _config(tmp_path)

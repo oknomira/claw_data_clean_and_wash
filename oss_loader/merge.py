@@ -748,14 +748,24 @@ def _convert_tool_calls(tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]
 
 
 def _convert_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """request_param.tools (OpenAI format) → Unisound {name, parameters} list."""
+    """request_param.tools → Unisound {name, parameters} list.
+
+    Two shapes verified in the bucket (2026-08-05): OpenAI-style
+    {"type": "function", "function": {"name", "parameters"}} (u2 etc.) and
+    direct {"name", "description", "input_schema"} (glm-5.2, ~49% of its
+    files) - input_schema maps to parameters.
+    """
     result = []
     for tool in tools:
         fn = tool.get("function") or {}
-        name = fn.get("name")
-        if not name:
-            continue
-        parameters = fn.get("parameters") or {}
+        if isinstance(fn, dict) and fn.get("name"):
+            name = fn.get("name")
+            parameters = fn.get("parameters") or {}
+        else:
+            name = tool.get("name")
+            if not name:
+                continue
+            parameters = tool.get("input_schema") or tool.get("parameters") or {}
         if isinstance(parameters, str):
             try:
                 parameters = json.loads(parameters)
