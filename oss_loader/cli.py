@@ -169,18 +169,51 @@ def download(ctx, url, dest, workers, force, max_keys):
 @click.option("--date", "date_str", default=None, help="YYYYMMDD (default: today, UTC)")
 @click.option("--workers", default=16, show_default=True, help="Concurrent downloads")
 @click.option("--max-keys", type=int, default=0, help="Process at most N objects (0 = all)")
+@click.option("--no-sample", is_flag=True, help="Skip per-model review samples")
 @click.pass_context
-def sync(ctx, date_str, workers, max_keys):
+def sync(ctx, date_str, workers, max_keys, no_sample):
     """Download one day, merge sessions, write merged/<date>.jsonl."""
-    from oss_loader.sync import _default_date, sync_day
+    from oss_loader.sync import sync_day
 
     cfg = _require_config(ctx)
     date_str = date_str or _default_date()
     client = TosClient(cfg)
     click.echo(f"Syncing {date_str} ...")
-    summary = sync_day(client, cfg, date_str, workers=workers, max_keys=max_keys)
+    summary = sync_day(
+        client,
+        cfg,
+        date_str,
+        workers=workers,
+        max_keys=max_keys,
+        sample=not no_sample,
+    )
     for key, value in sorted(summary.items()):
         click.echo(f"  {key} = {value}")
+
+
+# ── sample ───────────────────────────────────────────────────────────
+
+
+@cli.command()
+@click.option("--date", "date_str", default=None, help="YYYYMMDD (default: today, UTC)")
+@click.option("--per-model", default=2, show_default=True, help="Samples per model")
+@click.pass_context
+def sample(ctx, date_str, per_model):
+    """Extract per-model median-length samples for human review."""
+    from oss_loader.sample import sample_day
+
+    cfg = _require_config(ctx)
+    date_str = date_str or _default_date()
+    click.echo(f"Sampling {date_str} ...")
+    summary = sample_day(cfg, date_str, per_model=per_model)
+    for key, value in sorted(summary.items()):
+        click.echo(f"  {key} = {value}")
+
+
+def _default_date() -> str:
+    from oss_loader.sync import _default_date as _d
+
+    return _d()
 
 
 # ── helpers ──────────────────────────────────────────────────────────

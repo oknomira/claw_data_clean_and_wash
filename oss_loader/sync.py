@@ -58,6 +58,8 @@ def sync_day(
     workers: int = 16,
     max_keys: int = 0,
     keep_raw: bool = True,
+    sample: bool = True,
+    per_model: int = 2,
 ) -> dict[str, int]:
     """Download one day's snapshots, merge sessions, write merged JSONL.
 
@@ -140,6 +142,11 @@ def sync_day(
             del snapshots  # free memory for the next user
 
     logger.info("sync_day: wrote %s records to %s", session_count, output_path)
+
+    if sample:
+        from oss_loader.sample import sample_day as _sample_day
+
+        _sample_day(config, date_str, per_model=per_model)
 
     if not keep_raw:
         for obj in objects:

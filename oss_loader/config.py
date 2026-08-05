@@ -32,6 +32,7 @@ class LoaderConfig(BaseModel):
     download_dir: Path = Field(default_factory=lambda: Path.cwd() / "download")
     merged_dir: Path = Field(default_factory=lambda: Path.cwd() / "merged")
     archive_dir: Path = Field(default_factory=lambda: Path.cwd() / "archive")
+    samples_dir: Path = Field(default_factory=lambda: Path.cwd() / "samples")
     work_dir: Path = Field(default_factory=lambda: Path.cwd() / "work")
 
     def has_credentials(self) -> bool:
