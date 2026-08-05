@@ -53,6 +53,14 @@ TOS 对象流 ──下载并发──▶ 解析重建 ──▶ 会话累积(�
 
 不输出 round_feedback（本阶段跳过）。
 
+## reasoning 捕捉（2026-08-05 全模型验证）
+
+**key 名变体**（两种都支持）：`reasoning_content`（glm-5.2/qwen3.7-plus/kimi-k3/u2-preview，流式 delta + 完整 message）+ `reasoning`（u2/u2-med/u2-tts）。u2-med 的 reasoning 字段恒为 None（源数据无推理，非漏捕捉）。
+
+**回灌剥离机制**（重要）：reasoning 只存在于**产生它的快照**的 messages 里，后续快照回灌时被剥离 → 必须逐快照提取（文本匹配 → 位置窗口匹配 → tool_call ID 匹配三级对齐），不能只读最新快照。消息级源计数被快照重复主导（glm 7.7 万条消息 ≈ 每轮被数百快照重复携带，轮级去重后 ~1-2 千轮）。
+
+**验证结果**：qwen3.7-plus 98.9%、u2-preview/u2-tts 100%、u2 19.4%（4.85 万轮 vs 源轮级 ~4.6 万）、glm 0.4%（1 万轮 vs 源轮级 1-2 千）；u1-insuremed/u2-asr 无 reasoning。
+
 ## 吞吐与资源
 
 - **下载方向已定：外网直下**（跨地域内网不可达，见 README）。外网带宽是吞吐瓶颈：单文件 60KB-600KB、单日 ~213 会话 × 平均数十快照，需要实测带宽后定并发（`--workers` 可配），断点续传 + 失败重试是必需项。
