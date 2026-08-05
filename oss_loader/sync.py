@@ -121,6 +121,13 @@ def sync_day(
         output_path = config.merged_dir / f"{date_str}.jsonl"
         debug_mode = False
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    if not debug_mode and output_path.exists():
+        # Backup the previous production output before overwriting it
+        # (belt and braces: a failed/debug run must never destroy data).
+        backup_path = output_path.with_suffix(".jsonl.bak")
+        import shutil
+
+        shutil.copy2(output_path, backup_path)
     with open(output_path, "w", encoding="utf-8") as out_f:
         for group_index, (user_id, keys) in enumerate(groups, start=1):
             if group_index % 20 == 0 or group_index == len(groups):
