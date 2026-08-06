@@ -34,7 +34,7 @@
 |---|---|---|---|
 | 1 | 会话聚类 | **前缀匹配聚类**（user_id + 消息前缀） | ✅ 严格包含 + 等长去重（M2 修复后） |
 | 2 | 输出粒度 | **每日一个 JSONL**，每行一个完整 session | ✅ |
-| 3 | Chosen/Rejected | **Chosen=Rejected=模型名**；单答案场景；不写 effort 后缀 | ✅ |
+| 3 | Chosen/Rejected | ~~Chosen=Rejected=模型名，不写 effort 后缀~~ → **Model@effort**（最后轮 effort 非空）/ **Model@default**（空），全会话改写（决策 B，2026-08-06 覆盖原 #3） | ✅ |
 | 4 | 跨天会话 | **每日文件可重建**：跨天会话以最新快照为准重新生成 | ✅ |
 | 5 | thought 保留 | **逐快照重建**：reasoning_content→thought | ✅ 消息级提取 + 回灌剥离补偿 + 位置对齐 |
 | 6 | 命名 | `domain=general`，`task_describe=api_log`（英文 query 加 `-en`） | ✅ |
@@ -48,7 +48,7 @@
 | 14 | 流式形态 | **边下边处理**，按用户流式 | ✅ 两遍解析 + add 后释放内存 |
 | 15 | 去重语义 | **快照级去重** | ✅ 等长相同上下文 = 重复请求丢弃（duplicates_dropped） |
 | 16 | CLI 命令集 | config / ls / cat / download / sync / sample / archive / status | ✅ 不做路径操作 |
-| 17 | reasoning_effort | 源数据无该字段，**默认留空字符串** | ✅ |
+| 17 | reasoning_effort | ~~源数据无该字段，默认留空~~ → **前提错误（GLM 专项复审 2026-08-06）**：源数据 29% 快照携带离散等级（output_config.effort 主 / reasoning_effort 备，thinking 为非等级配置）；已实现逐轮提取（原值保留，决策 A）+ Chosen@effort 后缀（决策 B）。全量验证：轮级非空率 81.2%，等级含 high/max/medium/low/xhigh/none/minimal | ✅ |
 | 18 | 每轮 model | 该轮增量所属快照的顶层 model | ✅ 100% 覆盖 |
 
 ## 里程碑状态

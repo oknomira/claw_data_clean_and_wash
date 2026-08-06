@@ -65,6 +65,11 @@ class Snapshot:
     tools: list[dict[str, Any]] = field(default_factory=list)
     rebuilt: RebuiltTurn | None = None
     system_prompt: str = ""
+    # Discrete reasoning effort of THIS request (review reasoning_effort,
+    # 2026-08-06): output_config.effort (main) → reasoning_effort (backup)
+    # → "". Values kept as-is (user decision A). Per-request, so it maps
+    # to turns the same way model does (effort_by_index).
+    effort: str = ""
     # Lightweight alignment entries (msg_index, content_text, reasoning)
     # extracted by SessionBuilder._release; full messages are dropped
     # after clustering to bound memory on big users.
@@ -90,6 +95,17 @@ def parse_snapshot(key: str, payload: dict[str, Any]) -> Snapshot:
     # system_prompt: messages first, request_param.system fallback (N6,
     # review round-3 — ~15% of snapshots carry it only in the field).
     system_text = extract_system_prompt(request_param)
+    # reasoning_effort: request-level, two carriers verified across models
+    # and response protocols (review reasoning_effort, 2026-08-06):
+    # output_config.effort (main, glm/u2/kimi) → reasoning_effort (backup,
+    # mostly openai_stream). thinking/enable_thinking are boolean or
+    # adaptive configs, not discrete levels — not extracted.
+    effort = ""
+    output_config = request_param.get("output_config") or {}
+    if isinstance(output_config, dict) and output_config.get("effort"):
+        effort = str(output_config["effort"])
+    elif request_param.get("reasoning_effort"):
+        effort = str(request_param["reasoning_effort"])
     return Snapshot(
         key=key,
         user_id=str(payload.get("user_id") or ""),
@@ -101,6 +117,7 @@ def parse_snapshot(key: str, payload: dict[str, Any]) -> Snapshot:
         tools=tools,
         rebuilt=rebuilt,
         system_prompt=system_text,
+        effort=effort,
     )
 
 
@@ -504,6 +521,7 @@ class MergedSession:
     messages: list[dict[str, Any]]  # final conversation (may include the rebuilt last turn)
     thought_by_index: dict[int, str]
     model_by_index: dict[int, str]
+    effort_by_index: dict[int, str]
     snapshot_count: int
     failed_snapshots: int
 
@@ -528,6 +546,7 @@ def merge_session(snapshots: list[Snapshot]) -> MergedSession:
     messages = [dict(m) for m in latest.messages]
     thought_by_index: dict[int, str] = {}
     model_by_index: dict[int, str] = {}
+    effort_by_index: dict[int, str] = {}
 
     # ── 1. Per-snapshot alignment: every assistant turn gets its source
     # snapshot's model; reasoning-carrying turns also get their thought. ──
@@ -553,6 +572,11 @@ def merge_session(snapshots: list[Snapshot]) -> MergedSession:
         for msg_index, content_text, reasoning in _snapshot_entries(snap):
             if msg_index < len(messages):
                 model_by_index.setdefault(msg_index, snap.model)
+                # effort belongs to the snapshot that produced the turn
+                # (first carrier wins), parallel to model; a later
+                # snapshot's effort is ITS OWN request config, not this
+                # turn's (review reasoning_effort, 2026-08-06).
+                effort_by_index.setdefault(msg_index, snap.effort)
             if not reasoning:
                 continue
             idx = msg_index
@@ -574,6 +598,7 @@ def merge_session(snapshots: list[Snapshot]) -> MergedSession:
             if snap.rebuilt.thought:
                 thought_by_index.setdefault(idx, snap.rebuilt.thought)
             model_by_index[idx] = snap.model
+            effort_by_index[idx] = snap.effort
         else:
             # Output not present (e.g. latest snapshot's own output).
             pass
@@ -598,6 +623,7 @@ def merge_session(snapshots: list[Snapshot]) -> MergedSession:
         )
         thought_by_index[len(messages) - 1] = last_rebuilt.thought
         model_by_index[len(messages) - 1] = latest.model
+        effort_by_index[len(messages) - 1] = latest.effort
 
     models = [s.model for s in ok_snapshots if s.model]
     return MergedSession(
@@ -609,6 +635,7 @@ def merge_session(snapshots: list[Snapshot]) -> MergedSession:
         messages=messages,
         thought_by_index=thought_by_index,
         model_by_index=model_by_index,
+        effort_by_index=effort_by_index,
         snapshot_count=len(snapshots),
         failed_snapshots=len(snapshots) - len(ok_snapshots),
     )
@@ -721,7 +748,13 @@ def to_unisound_record(session: MergedSession) -> dict[str, Any]:
     # stays empty.
     scaffold = detect_scaffold(session.system_prompt)
     domain = "Agent" if scaffold else DOMAIN
-    final_model = session.final_model or "Assistant"
+    # Chosen/Rejected carry the LAST turn's model and reasoning effort
+    # (format spec :42, review reasoning_effort 2026-08-06): Model@effort
+    # when a level was extracted, Model@default otherwise (user decision B).
+    last_assistant = dialog[-1]["Assistant"] if dialog else {}
+    final_model = last_assistant.get("model") or session.final_model or "Assistant"
+    final_effort = last_assistant.get("reasoning_effort") or ""
+    chosen = f"{final_model}@{final_effort}" if final_effort else f"{final_model}@default"
     return {
         "id": session.session_id,
         "domain": domain,
@@ -729,8 +762,8 @@ def to_unisound_record(session: MergedSession) -> dict[str, Any]:
         "data_source": DATA_SOURCE,
         "query_source": "",
         "scaffold": scaffold,
-        "Chosen": final_model,
-        "Rejected": final_model,
+        "Chosen": chosen,
+        "Rejected": chosen,
         "system_prompt": session.system_prompt,
         "tools": _convert_tools(session.tools),
         "dialog": dialog,
@@ -806,7 +839,9 @@ def _build_dialog(session: MergedSession) -> list[dict[str, Any]]:
             "thought": _extract_reasoning(message) or session.thought_by_index.get(index, ""),
             "answer": _extract_text(message.get("content")),
             "model": session.model_by_index.get(index, ""),
-            "reasoning_effort": "",
+            # per-turn effort from the producing snapshot's request config
+            # (review reasoning_effort, 2026-08-06); "" when absent
+            "reasoning_effort": session.effort_by_index.get(index, ""),
         }
         tool_calls = message.get("tool_calls") or _extract_tool_calls_from_content(
             message.get("content")
@@ -840,7 +875,7 @@ def _build_dialog(session: MergedSession) -> list[dict[str, Any]]:
                         "thought": session.thought_by_index.get(len(session.messages) - 1, ""),
                         "answer": _extract_text(last.get("content")),
                         "model": session.model_by_index.get(len(session.messages) - 1, ""),
-                        "reasoning_effort": "",
+                        "reasoning_effort": session.effort_by_index.get(len(session.messages) - 1, ""),
                     },
                 }
             )

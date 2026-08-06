@@ -340,8 +340,8 @@ class TestToUnisoundRecord:
         assert record["domain"] == "general"
         assert record["task_describe"] == "api_log-en"  # English query
         assert record["data_source"] == "maas_service"
-        assert record["Chosen"] == "u2"
-        assert record["Rejected"] == "u2"
+        assert record["Chosen"] == "u2@default"
+        assert record["Rejected"] == "u2@default"
         assert record["dialog"][-1]["Assistant"]["model"] == "u2"
         assert record["dialog"][-1]["Assistant"]["reasoning_effort"] == ""
 
@@ -518,3 +518,57 @@ class TestReusableToolLeak:
         turn = rec["dialog"][-1]
         assert turn["User"] == "my follow-up"
         assert turn["Tool"] == ["result text"]
+
+
+class TestReasoningEffort:
+    """reasoning_effort extraction + Chosen@effort (review 2026-08-06)."""
+
+    def _two_snapshot_chain(self):
+        """snap1 (effort=high) produces a1; snap2 (effort=max) produces a2."""
+        p1 = _chunk_snapshot("s1", "u1", "t1", [SYS, USER], output={"content": "a1"})
+        p1["request_param"]["output_config"] = {"effort": "high"}
+        p2 = _chunk_snapshot(
+            "s2", "u1", "t1",
+            [SYS, USER, {"role": "assistant", "content": "a1"},
+             {"role": "user", "content": "再问"}],
+            output={"content": "a2"},
+        )
+        p2["request_param"]["output_config"] = {"effort": "max"}
+        s1 = parse_snapshot("s1", p1)
+        s2 = parse_snapshot("s2", p2)
+        return merge_session([s1, s2])
+
+    def test_output_config_effort_extracted(self):
+        snap = parse_snapshot("k", _chunk_snapshot("k", "u1", "t1", [SYS, USER],
+                                                   output={"content": "a"}))
+        assert snap.effort == ""  # no config → empty
+        payload = _chunk_snapshot("k", "u1", "t1", [SYS, USER], output={"content": "a"})
+        payload["request_param"]["output_config"] = {"effort": "xhigh"}
+        assert parse_snapshot("k", payload).effort == "xhigh"
+
+    def test_reasoning_effort_fallback(self):
+        payload = _chunk_snapshot("k", "u1", "t1", [SYS, USER], output={"content": "a"})
+        payload["request_param"]["reasoning_effort"] = "low"
+        assert parse_snapshot("k", payload).effort == "low"
+        # output_config wins over reasoning_effort
+        payload["request_param"]["output_config"] = {"effort": "high"}
+        assert parse_snapshot("k", payload).effort == "high"
+
+    def test_per_turn_mapping_across_snapshots(self):
+        merged = self._two_snapshot_chain()
+        rec = to_unisound_record(merged)
+        dialogs = rec["dialog"]
+        # turn 0 (a1) came from snap1 → effort=high; turn 1 (a2) from snap2 → max
+        assert dialogs[0]["Assistant"]["reasoning_effort"] == "high"
+        assert dialogs[1]["Assistant"]["reasoning_effort"] == "max"
+
+    def test_chosen_suffix_from_last_turn(self):
+        rec = to_unisound_record(self._two_snapshot_chain())
+        assert rec["Chosen"] == "u2@max"
+        assert rec["Rejected"] == "u2@max"
+
+    def test_chosen_default_suffix_without_effort(self):
+        snap = parse_snapshot("k", _chunk_snapshot("k", "u1", "t1", [SYS, USER],
+                                                   output={"content": "a"}))
+        rec = to_unisound_record(merge_session([snap]))
+        assert rec["Chosen"] == "u2@default"

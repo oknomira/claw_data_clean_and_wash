@@ -35,11 +35,15 @@ def sample_day(
         raise FileNotFoundError(f"no merged file: {merged_path}")
 
     # ── pass 1: per-model (line, turns) index ──
+    # Chosen is now "Model@effort" (format spec :42, review
+    # reasoning_effort 2026-08-06); group by the bare model name so each
+    # model is sampled as one population.
     index: dict[str, list[tuple[int, int]]] = defaultdict(list)
     with open(merged_path, encoding="utf-8") as f:
         for line_number, line in enumerate(f, start=1):
             record = json.loads(line)
-            index[record.get("Chosen") or "unknown"].append(
+            model_key = str(record.get("Chosen") or "unknown").split("@")[0]
+            index[model_key].append(
                 (line_number, len(record.get("dialog") or []))
             )
 
