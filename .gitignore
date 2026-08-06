@@ -44,8 +44,7 @@ Thumbs.db
 uv.lock
 
 # ai
-.claude/*
-!.claude/skills/
+.claude
 .superpowers
 
 # oss_loader runtime dirs

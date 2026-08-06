@@ -69,4 +69,4 @@ scaffold（脚手架 = 产生会话的 coding-agent 框架，如 OpenClaw / open
 
 - 探查数据与方法：`docs/phase_august/data_probe.md`
 - 输出侧实现：`oss_loader/merge.py::to_unisound_record`（domain/scaffold/query_source 字段）
-- 修复计划：`docs/phase_august/review-fix-plan.md`（F12）
+- 修复计划：`docs/archive/review_fix_plan_20260806_resolved.md`（F12，已归档闭环）

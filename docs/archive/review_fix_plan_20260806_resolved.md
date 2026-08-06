@@ -1,6 +1,8 @@
 # oss_loader 复审修复计划（GLM review round-3）
 
-来源：`docs/review_by_glm.md`（2026-08-06 独立复审报告，13 项 F1-F13）。本文件记录**验证结论 → 修复计划 → 用户决策 → 执行状态**全链路，随实施进度更新。
+> **归档说明**（2026-08-06）：F1-F13 全部闭环（含 F4 并行与 F12 scaffold/domain 实施），本文件归档至 `docs/archive/`。遗留项（M5 抽离规则设计、M6、F5、MINOR）见 `docs/phase_august/README.md` 里程碑状态。
+
+来源：`docs/archive/review_by_glm_20260806_resolved.md`（2026-08-06 独立复审报告，13 项 F1-F13）。本文件记录**验证结论 → 修复计划 → 用户决策 → 执行状态**全链路，随实施进度更新。
 
 ## 验证结论（2026-08-06 逐条实测确认）
 

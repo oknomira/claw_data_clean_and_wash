@@ -1,6 +1,6 @@
 # 数据探查：scaffold 可提取性与工具描述形态
 
-来源：review round-3 修复计划 P2.5（`review-fix-plan.md`），用户决策 #2/#4 的前置探查。目的：(1) 判断 scaffold/query_source 能否从原始数据提取（F12 实现前提）；(2) 摸清 system_prompt 工具描述与 `request_param.tools` 的关系（M5 抽离规则设计前提）。
+来源：review round-3 修复计划 P2.5（`docs/archive/review_fix_plan_20260806_resolved.md`），用户决策 #2/#4 的前置探查。目的：(1) 判断 scaffold/query_source 能否从原始数据提取（F12 实现前提）；(2) 摸清 system_prompt 工具描述与 `request_param.tools` 的关系（M5 抽离规则设计前提）。
 
 探查时间：2026-08-06。数据：`download/20260804/`（74,287 快照，跨模型随机抽样 500 + 300 文件）。
 
@@ -33,7 +33,7 @@
 1. **F12 scaffold/domain**：scaffold 提取 = 脚手架名表（`oss_loader/scaffold.py` 的 SCAFFOLDS）+ system prompt 头部（600 字符）匹配；匹配到 → scaffold 填真名、domain=`"Agent"`；未匹配 → scaffold 空串、domain 保持 `"general"`。**query_source 无来源语义字段，输出空串**（按用户决策"提取不到则留空"）。✅ 已实现（2026-08-06）。
 2. **M5 抽离规则**：不能按工具名删除；候选方案 A：按模板 section 标记切分（per-template 规则，识别工具描述区段并删除、保留行为约束区段），需验证抽离后行为约束完整；方案 B：system_prompt 整体保留 + 删除冗余（评估后定）。抽离收益：单日瘦身 ~1-1.5GB（GLM 估计）。
 3. **system_prompt 双来源**：`request_param.system` 作为 messages system 的 fallback 提取（修复候选）。**probe 实测 system gap 69/500（13.8%）**——messages 无 system 但 request_param.system 有的快照比例，值得修（修复后 system_prompt 覆盖率提升）。
-4. **脚手架名表是数据不是代码**：`oss-loader probe --date --sample` 输出已知分布 + 未知模板头部；LLM 辅助发现新名后更新 SCAFFOLDS（流程见 `.claude/skills/scaffold-probe` skill）。
+4. **脚手架名表是数据不是代码**：`oss-loader probe --date --sample` 输出已知分布 + 未知模板头部；LLM 辅助发现新名后更新 SCAFFOLDS（流程见 `skills/scaffold-probe` skill）。
 
 ## probe 实测（2026-08-06，`oss-loader probe --date 20260804 --sample 500`）
 
