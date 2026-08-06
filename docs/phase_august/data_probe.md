@@ -32,7 +32,7 @@
 
 1. **F12 scaffold/domain**：scaffold 提取 = 脚手架名表（`oss_loader/scaffold.py` 的 SCAFFOLDS）+ system prompt 头部（600 字符）匹配；匹配到 → scaffold 填真名、domain=`"Agent"`；未匹配 → scaffold 空串、domain 保持 `"general"`。**query_source 无来源语义字段，输出空串**（按用户决策"提取不到则留空"）。✅ 已实现（2026-08-06）。
 2. **M5 抽离规则**：不能按工具名删除；候选方案 A：按模板 section 标记切分（per-template 规则，识别工具描述区段并删除、保留行为约束区段），需验证抽离后行为约束完整；方案 B：system_prompt 整体保留 + 删除冗余（评估后定）。抽离收益：单日瘦身 ~1-1.5GB（GLM 估计）。
-3. **system_prompt 双来源**：`request_param.system` 作为 messages system 的 fallback 提取（修复候选）。**probe 实测 system gap 69/500（13.8%）**——messages 无 system 但 request_param.system 有的快照比例，值得修（修复后 system_prompt 覆盖率提升）。
+3. **system_prompt 双来源**：`request_param.system` 作为 messages system 的 fallback 提取。**probe 实测 system gap 69/500（13.8%）**——messages 无 system 但 request_param.system 有的快照比例。✅ **已实现（N6，2026-08-06）**：`extract_system_prompt` fallback 读取（跳过 billing header 注入块），全量 system_prompt 空 40.4% → 16.4%，domain Agent 11,268 → 14,439。
 4. **脚手架名表是数据不是代码**：`oss-loader probe --date --sample` 输出已知分布 + 未知模板头部；LLM 辅助发现新名后更新 SCAFFOLDS（流程见 `skills/scaffold-probe` skill）。
 
 ## probe 实测（2026-08-06，`oss-loader probe --date 20260804 --sample 500`）
@@ -43,6 +43,6 @@
 
 ## 遗留探查项
 
-- merged 中 system_prompt 为空的记录比例（决定发现 2 是否值得修；probe 已证 13.8% 快照存在 system 缺口）
-- 脚手架名表覆盖率随数据演进（skill scaffold-probe 负责持续更新）
+- 脚手架名表覆盖率随数据演进（skill scaffold-probe 负责持续更新；u2 平台模板待确认）
 - 下游对 query_source 的取值预期（当前空串）
+- 剩余 16.4% 空 system_prompt 的记录构成（确无 system vs 其他丢失路径）

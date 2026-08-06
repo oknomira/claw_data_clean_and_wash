@@ -72,7 +72,7 @@ TOS 对象流 ──下载并发──▶ 解析重建 ──▶ 会话累积(�
 - **tool 结果双锚轮**（用户决策 2026-08-06）：`_extract_text` 提取 Anthropic tool_result 块（User 空文本 88.6% → 0.1%）；tool 结果后 user 插话时轮结构扩展为 User+Tool+Assistant 并存（Tool 结果轮 0 → 105,998，双锚轮 2,403）。
 - **thought-only 链保留**：finish_reason=length 的纯推理轮（3-5KB reasoning/条，932 条链）不再被 empty-dialog 丢弃。
 - 全量验证（20260804，review round-3 修复后 2026-08-06 重建）：36,487 会话（745 全失败链按决策 #10 跳过并统计）、**Tool 轮 2,243,766**（F1 把 Anthropic user[tool_result] 归入 Tool 字段——修复前仅 105,998 只含 OpenAI 协议）、双锚轮 57,751、User 轮 269,953（空文本 0.0%）、thought 479,096、tool_calls 226 万、model 100%、status=completed。
-- 已知遗留：M5（system_prompt 工具描述抽离——**探查确认存在脚手架部分工具注入行为**，抽离规则设计见 data_probe.md）、M6（request_time 并列排序稳定性）、**F5**（失败结尾链第三次读盘，影响面小暂不做）、F12 占位（query_source/scaffold 空串待回填）、F4（跨 user 并行，parse 67.2% 确认后建议实施）、9 项 MINOR。
+- 已知遗留：M5（system_prompt 工具描述抽离——探查确认存在脚手架部分工具注入行为，抽离规则设计见 data_probe.md）、M6（request_time 并列排序稳定性）、F5（失败结尾链第三次读盘，影响面小暂不做）、9 项 MINOR（含 status 幽灵日期行）。**F4/F12 已实施**（并行 3.8x / scaffold+domain 归类，2026-08-06）。
 
 ## 吞吐与资源
 

@@ -62,17 +62,18 @@ oss-loader config --ak <AK> --sk <SK>   # 凭据管理（~/.oss_loader/config，
 oss-loader ls [-d] <前缀>                # 列举（目录模式 -d）
 oss-loader cat <对象> [--head|--pretty]  # 查看
 oss-loader download <前缀> --dest <dir>  # 并发下载 + 对象级 checkpoint + 大小校验
-oss-loader sync --date YYYYMMDD [--force] [--max-parse-errors]  # 下载→重建→聚类→合并→抽样（fcntl 单实例锁）
+oss-loader sync --date YYYYMMDD [--force] [--no-sample] [--archive] [--max-parse-errors]  # 下载→重建→聚类→合并→抽样（跨 user 组并行；fcntl 单实例锁；--archive 归档原始文件）
 oss-loader sample --date YYYYMMDD       # 人工 review 抽样（每模型中位数 + p75 长样本）
+oss-loader probe --date YYYYMMDD [--sample N]  # 脚手架探查（已知分布 + 未知模板头部；LLM 辅助更新 SCAFFOLDS，见 skills/scaffold-probe）
 oss-loader status [--date]              # 各日期管道状态
 oss-loader archive --date YYYYMMDD      # 原始快照按日 tar（不压缩）
 ```
 
 - 数据源：bucket `prod-chat-api-log`（外网端点 `tos-cn-shanghai.volces.com`；内网跨地域不可达，已放弃）。对象路径 `maas-api-llm/chat-api-log/<YYYYMMDD>/<user_id>/<trace_id>.json`。
 - 每个对象 = 一次 API 调用的完整日志：`request_param.messages`（完整累积上下文）+ `respose_content`（**四种形态**：OpenAI 流式 chunks / OpenAI 完整 dict / Anthropic SSE 流 / Anthropic 非流式 message dict）+ 顶层 `model`/`code`/`trace_id`。
-- 核心模块：`oss_loader/merge.py`（parse_snapshot 四格式重建 / SessionBuilder 严格包含聚类+等长去重+内存释放 / merge_session 位置对齐+model 全覆盖 / to_unisound_record 双锚轮）。
-- 关键机制（实测）：快照 k 的输出 = 重建(k)，出现在快照 k+1 的 messages 追加位置；user_id 目录≠单会话（前缀聚类）；OpenClaw 心跳消息原地更新（比较时归一化时间戳）；reasoning 字段随模型（reasoning_content vs reasoning）且**回灌剥离**（只在产生它的快照里，逐快照提取）；tool 结果后 user 插话用**双锚轮**（User+Tool+Assistant）保留。
-- 运行时目录（download/merged/samples/archive/work/）已 gitignore；sync 单实例锁（work/sync.lock）+ 生产 merged 原子备份（.bak）。
+- 核心模块：`oss_loader/merge.py`（parse_snapshot 四格式重建 / SessionBuilder 严格包含聚类+等长去重+内存释放 / merge_session 位置对齐+model 全覆盖 / to_unisound_record 双锚轮）、`oss_loader/scaffold.py`（SCAFFOLDS 名表 + extract_system_prompt + probe）。
+- 关键机制（实测）：快照 k 的输出 = 重建(k)，出现在快照 k+1 的 messages 追加位置；user_id 目录≠单会话（前缀聚类）；OpenClaw 心跳消息原地更新（比较时归一化时间戳）；reasoning 字段随模型（reasoning_content vs reasoning）且**回灌剥离**（只在产生它的快照里，逐快照提取）；tool 结果后 user 插话用**双锚轮**（User+Tool+Assistant）保留；Anthropic user[tool_result] 拆分进 Tool 字段（F1）；system_prompt 从 messages fallback 到 request_param.system（跳过 x-anthropic-billing-header 注入，N6）；scaffold 检测（system prompt 头部 600 字符，命中才 domain=Agent）。
+- 运行时目录（download/merged/samples/archive/work/）已 gitignore；sync 单实例锁（work/sync.lock）+ 生产 merged 原子备份（.bak）；sync 跨 user 组并行（`--workers`=进程池大小），worker 写分片（work/parts/）主进程按序合并——内存有界 + 输出确定性。
 
 # 架构概览
 

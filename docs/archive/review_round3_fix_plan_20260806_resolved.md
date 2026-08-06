@@ -1,6 +1,8 @@
 # oss_loader 复审 round-3 修复计划与跟踪
 
-来源：`docs/review_by_glm_round3.md`（2026-08-06 GLM 复审，N1-N6）。本文件记录**验证结论 → 修复计划 → 执行状态**，随实施进度更新。前一轮（F1-F13）跟踪见 `docs/archive/review_fix_plan_20260806_resolved.md`。
+> **归档说明**（2026-08-06）：N1-N6 全部闭环并全量验证，本文件归档至 `docs/archive/`。遗留项见 `docs/phase_august/README.md` 里程碑状态。
+
+来源：`docs/archive/review_by_glm_round3_20260806_resolved.md`（2026-08-06 GLM 复审，N1-N6）。本文件记录**验证结论 → 修复计划 → 执行状态**，随实施进度更新。前一轮（F1-F13）跟踪见 `docs/archive/review_fix_plan_20260806_resolved.md`。
 
 ## 验证结论（2026-08-06 实测）
 
