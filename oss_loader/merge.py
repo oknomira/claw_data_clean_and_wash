@@ -31,7 +31,7 @@ from claw_data_filter.importers.u2claw_response import (
     extract_finish_reason,
     reconstruct_final_assistant_message,
 )
-from oss_loader.scaffold import detect_scaffold
+from oss_loader.scaffold import detect_scaffold, extract_system_prompt
 
 logger = logging.getLogger(__name__)
 
@@ -87,13 +87,9 @@ def parse_snapshot(key: str, payload: dict[str, Any]) -> Snapshot:
     messages = request_param.get("messages") or []
     tools = request_param.get("tools") or []
     rebuilt = _rebuild_output(payload.get("respose_content"))
-    system_text = ""
-    for msg in messages:
-        if msg.get("role") in ("system", "developer"):
-            text = _extract_text(msg.get("content"))
-            if text:
-                system_text = text
-            break
+    # system_prompt: messages first, request_param.system fallback (N6,
+    # review round-3 — ~15% of snapshots carry it only in the field).
+    system_text = extract_system_prompt(request_param)
     return Snapshot(
         key=key,
         user_id=str(payload.get("user_id") or ""),
@@ -779,6 +775,12 @@ def _build_dialog(session: MergedSession) -> list[dict[str, Any]]:
                 reusable_anchor = pending_anchor
                 reusable_tool = pending_anchor["Tool"]
             if user_text or not tool_texts:
+                if pending_anchor and pending_anchor["kind"] == "User":
+                    # A second consecutive user-text message: an earlier
+                    # tool result belongs to the previous user turn, not
+                    # this one — do not leak it into the next assistant
+                    # turn (N5, review round-3).
+                    reusable_tool = None
                 pending_anchor = {"kind": "User", "User": user_text}
                 reusable_anchor = pending_anchor
             continue

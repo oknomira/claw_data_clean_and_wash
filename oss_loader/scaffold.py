@@ -44,9 +44,13 @@ SCAFFOLDS: list[tuple[str, tuple[str, ...]]] = [
             "The following skills are available for use with the Skill tool",
         ),
     ),
-    ("Codex", ("Codex",)),
-    ("Copilot", ("Copilot",)),
-    ("Cursor", ("Cursor",)),
+    # Brand names are anchored to their observed template phrases (N4,
+    # review round-3): a bare "Codex"/"Copilot" inside the prompt head must
+    # not claim the session. Cursor has no observed template yet (0/3000
+    # sampled) — add an anchored phrase via the scaffold-probe skill when
+    # one shows up.
+    ("Codex", ("You are Codex", "running in the Codex CLI")),
+    ("Copilot", ("You are the GitHub Copilot CLI",)),
 ]
 
 # How many distinct unknown template heads `probe` reports (the rest are
@@ -70,19 +74,48 @@ def detect_scaffold(system_prompt: str) -> str:
     return ""
 
 
-def _system_text(request_param: dict) -> str:
-    """Extract the system prompt the same way parse_snapshot does."""
+# Anthropic requests may prefix request_param.system with an HTTP-header
+# injection block that is NOT prompt content (verified 2026-08-06):
+#   {"type": "text", "text": "x-anthropic-billing-header: cc_version=...; cc_entrypoint=...;"}
+# It must not leak into system_prompt.
+BILLING_HEADER_PREFIX = "x-anthropic-billing-header:"
+
+
+def extract_system_prompt(request_param: dict) -> str:
+    """System prompt from messages (system/developer), falling back to
+    request_param.system.
+
+    ~15% of snapshots carry the system prompt only in request_param.system
+    (review round-3 N6): messages has no system/developer message, so the
+    old parse_snapshot left system_prompt empty (~1/3 of merged records).
+    request_param.system is either a plain string or an Anthropic
+    text-block list; billing-header injection blocks are skipped.
+    """
     for msg in request_param.get("messages") or []:
         if msg.get("role") in ("system", "developer"):
             content = msg.get("content")
             if isinstance(content, str):
                 return content
             if isinstance(content, list):
-                parts = [
-                    p.get("text", "") for p in content
+                return "".join(
+                    p.get("text", "")
+                    for p in content
                     if isinstance(p, dict) and p.get("type") == "text"
-                ]
-                return "".join(parts)
+                )
+            return ""
+    sys_field = request_param.get("system")
+    if isinstance(sys_field, str):
+        return sys_field
+    if isinstance(sys_field, list):
+        parts = []
+        for part in sys_field:
+            if not isinstance(part, dict) or part.get("type") != "text":
+                continue
+            text = part.get("text") or ""
+            if text.startswith(BILLING_HEADER_PREFIX):
+                continue
+            parts.append(text)
+        return "".join(parts)
     return ""
 
 
@@ -122,7 +155,7 @@ def probe_scaffolds(raw_dir: Path, *, sample_size: int = 500, seed: int = 42) ->
         )
         if not has_msg_system and rp.get("system"):
             system_gap += 1
-        sys_text = _system_text(rp)
+        sys_text = extract_system_prompt(rp)
         if not sys_text:
             unknown["(no system prompt)"] += 1
             continue

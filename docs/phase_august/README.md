@@ -58,9 +58,10 @@
 3. ✅ **M3**（08-05）：人工 review 抽样（每模型中位数 + p75 长样本）、archive/status、增量 marker、实测计时
 4. ✅ **Review round-1**（08-05）：SSE 格式、失败保护、每轮 model、对齐修复、tools 双格式、抽样策略
 5. ✅ **Review round-2**（08-06）：第四种格式、M1 性能回归、tool 结果双锚轮、thought-only 链、坏文件容忍
-6. ✅ **Review round-3**（08-06，GLM 独立复审 13 项 F1-F13 全部验证并修复）：F1 Anthropic tool_result 归入 Tool 字段（Tool 轮 105,998→224 万）、F2 计时修复（真实瓶颈 parse 67.2%）、F3 JSON 容错保留 raw、F13 全失败链跳过+统计（745 链）、F7-F10 代码质量、F11 --archive 开关、**F4 跨 user 并行（403.5s vs 串行 1527.4s，3.8x，指标一致）**、**F12 scaffold 提取 + domain 条件归类（Agent 11,268 / general 25,219，全量 31% Agent）**、P2.5 探查（scaffold 文本可提取 + 部分工具注入确认，见 data_probe.md）、`oss-loader probe` 命令 + scaffold-probe skill（LLM 辅助发现新脚手架名）。详见 docs/archive/review_fix_plan_20260806_resolved.md
-7. ⏳ **遗留**：M5（system_prompt 工具抽离，抽离规则设计待做）、M6（排序稳定性）、F5（暂不做）、9 项 MINOR
-8. ⏳ **M4**（后期）：manydata 交付路径 + rsync 同步服务
+6. ✅ **Review round-3**（08-06，GLM 独立复审 13 项 F1-F13 全部验证并修复）：F1 Anthropic tool_result 归入 Tool 字段（Tool 轮 105,998→224 万）、F2 计时修复（真实瓶颈 parse 67.2%）、F3 JSON 容错保留 raw、F13 全失败链跳过+统计（745 链）、F7-F10 代码质量、F11 --archive 开关、**F4 跨 user 并行（403.5s vs 串行 1527.4s，3.8x，指标一致）**、**F12 scaffold 提取 + domain 条件归类**、P2.5 探查（scaffold 文本可提取 + 部分工具注入确认，见 data_probe.md）、`oss-loader probe` 命令 + scaffold-probe skill（LLM 辅助发现新脚手架名）。详见 docs/archive/review_fix_plan_20260806_resolved.md
+7. ✅ **Review round-3 二轮**（08-06，GLM 复审 N1-N6 全部验证并修复）：**N6 request_param.system fallback（system_prompt 空 40.4%→16.4%，domain Agent 11,268→14,439）**、**N1/N2 worker 分片 + 确定性输出（两次跑 md5 一致）**、N4 裸品牌名锚定（Codex/Copilot 短语化，Cursor 移除）、N5 reusable_tool 泄漏修复。详见 docs/phase_august/review_round3_fix_plan.md
+8. ⏳ **遗留**：M5（system_prompt 工具抽离，抽离规则设计待做）、M6（排序稳定性）、F5（暂不做）、9 项 MINOR
+9. ⏳ **M4**（后期）：manydata 交付路径 + rsync 同步服务
 
 ## 任务规划（更新）
 

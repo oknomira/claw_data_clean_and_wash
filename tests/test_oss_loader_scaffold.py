@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from oss_loader.scaffold import detect_scaffold, probe_scaffolds
+from oss_loader.scaffold import detect_scaffold, extract_system_prompt, probe_scaffolds
 
 OPENCLAW_SYS = (
     "You are a personal assistant running inside OpenClaw.  ## Tooling Tool"
@@ -76,3 +76,52 @@ class TestProbeScaffolds:
         (raw / "b.json").write_text(json.dumps(self._snapshot(BUSINESS_SYS)), encoding="utf-8")
         result = probe_scaffolds(raw, sample_size=10)
         assert result["system_gap"] == 1
+
+
+class TestExtractSystemPrompt:
+    """N6: request_param.system fallback (messages missing system)."""
+
+    def test_messages_priority(self):
+        rp = {"messages": [{"role": "system", "content": "from messages"}],
+              "system": "from field"}
+        assert extract_system_prompt(rp) == "from messages"
+
+    def test_fallback_string(self):
+        rp = {"messages": [], "system": "plain string"}
+        assert extract_system_prompt(rp) == "plain string"
+
+    def test_fallback_text_blocks(self):
+        rp = {"messages": [{"role": "user", "content": "hi"}],
+              "system": [{"type": "text", "text": "You are X."},
+                         {"type": "text", "text": " Behave."}]}
+        assert extract_system_prompt(rp) == "You are X. Behave."
+
+    def test_billing_header_injection_skipped(self):
+        rp = {"messages": [],
+              "system": [{"type": "text",
+                          "text": "x-anthropic-billing-header: cc_version=2.1; cc_entrypoint=cli;"},
+                         {"type": "text", "text": "You are Claude Code."}]}
+        assert extract_system_prompt(rp) == "You are Claude Code."
+
+    def test_non_text_blocks_ignored(self):
+        rp = {"messages": [],
+              "system": [{"type": "image", "source": {}},
+                         {"type": "text", "text": "real"}]}
+        assert extract_system_prompt(rp) == "real"
+
+    def test_nothing(self):
+        assert extract_system_prompt({"messages": []}) == ""
+        assert extract_system_prompt({}) == ""
+
+    def test_parse_snapshot_uses_fallback(self):
+        """End-to-end: parse_snapshot fills system_prompt from the field."""
+        from oss_loader.merge import parse_snapshot
+        payload = {
+            "trace_id": "t1", "user_id": "u1", "model": "u2", "code": 0,
+            "request_time": "2026-08-04 10:00:00",
+            "request_param": {"messages": [{"role": "user", "content": "hi"}],
+                              "system": [{"type": "text", "text": "You are a personal assistant running inside OpenClaw. X"}]},
+            "respose_content": {"choices": [{"message": {"content": "ok"}}]},
+        }
+        snap = parse_snapshot("k", payload)
+        assert snap.system_prompt == "You are a personal assistant running inside OpenClaw. X"

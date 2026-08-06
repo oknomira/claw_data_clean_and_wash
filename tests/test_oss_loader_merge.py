@@ -475,3 +475,46 @@ class TestScaffoldDomain:
         rec = to_unisound_record(merge_session([snap]))
         assert rec["domain"] == "general"
         assert rec["scaffold"] == ""
+
+
+class TestReusableToolLeak:
+    """N5: a stale tool result must not leak into a later turn."""
+
+    def _record(self, messages: list[dict]) -> dict:
+        payload = _chunk_snapshot("k", "u1", "t1", messages, output={"content": ""})
+        return to_unisound_record(merge_session([parse_snapshot("k", payload)]))
+
+    def test_consecutive_user_texts_no_leak(self):
+        messages = [
+            SYS,
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1",
+                                               "name": "Read", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1",
+                                          "content": "result text"}]},
+            {"role": "user", "content": "first follow-up"},
+            {"role": "user", "content": "second follow-up"},
+            {"role": "assistant", "content": "done"},
+        ]
+        rec = self._record(messages)
+        turns = rec["dialog"]
+        # turn 0 is the assistant tool_use round (empty User); turn 1 is
+        # anchored by the LAST user text — the stale tool result must not
+        # leak into it (N5)
+        assert turns[-1]["User"] == "second follow-up"
+        assert "Tool" not in turns[-1]
+
+    def test_dual_anchor_survives_consecutive_user(self):
+        """user[tool_result] → user[text] → assistant keeps the Tool anchor."""
+        messages = [
+            SYS,
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1",
+                                               "name": "Read", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1",
+                                          "content": "result text"}]},
+            {"role": "user", "content": "my follow-up"},
+            {"role": "assistant", "content": "done"},
+        ]
+        rec = self._record(messages)
+        turn = rec["dialog"][-1]
+        assert turn["User"] == "my follow-up"
+        assert turn["Tool"] == ["result text"]

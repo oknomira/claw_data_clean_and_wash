@@ -2,16 +2,18 @@
 
 User groups are independent (cluster key = user_id), so they are processed
 in parallel: a process pool handles download → parse → cluster → merge →
-serialize per group, and the main process writes merged serially. Memory
-stays bounded per worker (two-pass parse + released messages; see
-SessionBuilder), and output records never accumulate in the main process
-beyond one group's worth (F4, review round-3: parse was 67.2% of wall time
-single-threaded).
+serialize per group into a per-group part file (work/parts/<date>/), and
+the main process copies the parts into merged in submit order — memory
+bounded everywhere (a big user's records never live in RAM as a whole:
+N1) and the output byte order is deterministic across --force runs (N2).
+Two-pass parse + released messages keep per-worker memory bounded (see
+SessionBuilder; F4: parse was 67.2% of wall time single-threaded).
 """
 from __future__ import annotations
 
 import json
 import logging
+import shutil
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -69,15 +71,21 @@ def _process_user_group(args: dict) -> dict:
     """One user group's full pipeline, in a worker process.
 
     download (1 stream per worker, so total download concurrency = pool
-    size) → two-pass parse → cluster → merge → serialize. Returns the
-    serialized records (the main process writes them serially) plus
-    per-group stats and timings.
+    size) → two-pass parse → cluster → merge → serialize to a per-group
+    part file (work/parts/<date>/<group_index>_<user>.jsonl). Only the
+    part path + stats are returned: holding a big user's records in memory
+    (up to ~1GB) and pickling them back broke the memory-bounded design
+    (N1, review round-3); the main process reads parts in submit order for
+    deterministic output (N2).
     """
     config = LoaderConfig(**args["config"])
     client = TosClient(config)
     raw_dir = Path(args["raw_dir"])
     objects: list[ObjectInfo] = args["objects"]
     user_id = args["user_id"]
+    part_dir = Path(args["part_dir"])
+    part_dir.mkdir(parents=True, exist_ok=True)
+    part_path = part_dir / f"{args['group_index']:04d}_{user_id.replace('/', '_')}.jsonl"
 
     timings: dict[str, float] = {}
     _t = time.perf_counter()
@@ -124,50 +132,50 @@ def _process_user_group(args: dict) -> dict:
     timings["parse"] = time.perf_counter() - _t
 
     _t = time.perf_counter()
-    records: list[str] = []
     session_count = 0
     failed_chains = 0
     failed_chain_snapshots = 0
-    for session in builder.sessions():
-        chain = list(session)
-        # merge_session merges over the ok snapshots (code==0); its
-        # 'latest' is the last ok snapshot. Re-read that one's context -
-        # full messages were released after clustering.
-        ok_chain = [s for s in chain if s.ok]
-        if not ok_chain:
-            # All snapshots failed (code!=0): failed calls are skipped for
-            # output rebuild (decision #10), so a chain with no successful
-            # call has no output to export. Skip it and record the scale
-            # (F13, review round-3).
-            failed_chains += 1
-            failed_chain_snapshots += len(chain)
-            logger.warning(
-                "sync_day: skipping all-failed session user=%s id=%s snapshots=%d",
-                chain[0].user_id if chain else "?",
-                chain[0].trace_id if chain else "?",
-                len(chain),
-            )
-            continue
-        latest = ok_chain[-1]
-        if latest.messages is None:
-            latest.messages = _reload_messages(raw_dir, latest.key)
-        merged = merge_session(chain)
-        record = to_unisound_record(merged)
-        if not record["dialog"]:
-            # Unisound requires dialog non-empty; skip degenerate sessions.
-            logger.warning(
-                "sync_day: skipping empty-dialog session user=%s id=%s",
-                merged.user_id,
-                merged.session_id,
-            )
-            continue
-        records.append(json.dumps(record, ensure_ascii=False) + "\n")
-        session_count += 1
+    with open(part_path, "w", encoding="utf-8") as part_f:
+        for session in builder.sessions():
+            chain = list(session)
+            # merge_session merges over the ok snapshots (code==0); its
+            # 'latest' is the last ok snapshot. Re-read that one's context -
+            # full messages were released after clustering.
+            ok_chain = [s for s in chain if s.ok]
+            if not ok_chain:
+                # All snapshots failed (code!=0): failed calls are skipped
+                # for output rebuild (decision #10), so a chain with no
+                # successful call has no output to export. Skip it and
+                # record the scale (F13, review round-3).
+                failed_chains += 1
+                failed_chain_snapshots += len(chain)
+                logger.warning(
+                    "sync_day: skipping all-failed session user=%s id=%s snapshots=%d",
+                    chain[0].user_id if chain else "?",
+                    chain[0].trace_id if chain else "?",
+                    len(chain),
+                )
+                continue
+            latest = ok_chain[-1]
+            if latest.messages is None:
+                latest.messages = _reload_messages(raw_dir, latest.key)
+            merged = merge_session(chain)
+            record = to_unisound_record(merged)
+            if not record["dialog"]:
+                # Unisound requires dialog non-empty; skip degenerate sessions.
+                logger.warning(
+                    "sync_day: skipping empty-dialog session user=%s id=%s",
+                    merged.user_id,
+                    merged.session_id,
+                )
+                continue
+            part_f.write(json.dumps(record, ensure_ascii=False) + "\n")
+            session_count += 1
     timings["merge_write"] = time.perf_counter() - _t
 
     return {
         "user_id": user_id,
-        "records": records,
+        "part": str(part_path),
         "downloaded": stats.succeeded,
         "skipped": stats.skipped,
         "failed_keys": stats.failed,
@@ -289,7 +297,11 @@ def sync_day(
     # periodically so an OOM kill cannot lose a whole day to block
     # buffering; per-group records never accumulate (written on receipt).
     def _absorb(result: dict) -> None:
-        """Write one group's records and aggregate its stats/timings."""
+        """Copy one group's part file into merged and aggregate stats.
+
+        Reads the part in chunks (a big user's part can be ~1GB; holding
+        it whole would re-break the memory-bounded design, N1).
+        """
         nonlocal downloaded_total, skipped_total, failed_total, parse_errors
         nonlocal parsed_total, duplicates_total, failed_chains
         nonlocal failed_chain_snapshots, session_count, failed_groups
@@ -301,8 +313,19 @@ def sync_day(
                 result["error"],
             )
             return
-        for line in result["records"]:
-            out_f.write(line)
+        part_path = result["part"]
+        try:
+            with open(part_path, encoding="utf-8") as pf:
+                while True:
+                    chunk = pf.read(1 << 20)
+                    if not chunk:
+                        break
+                    out_f.write(chunk)
+        except OSError as exc:
+            failed_groups += 1
+            logger.error("sync_day: reading part %s failed: %s", part_path, exc)
+            return
+        Path(part_path).unlink(missing_ok=True)
         downloaded_total += result["downloaded"]
         skipped_total += result["skipped"]
         failed_total += len(result["failed_keys"])
@@ -316,40 +339,57 @@ def sync_day(
             timings[key] = timings.get(key, 0.0) + value
 
     with open(output_path, "w", encoding="utf-8") as out_f:
+        part_dir = config.work_dir / "parts" / date_str
+        if part_dir.exists():
+            # Stale parts from an interrupted run must not leak into the
+            # new output.
+            shutil.rmtree(part_dir, ignore_errors=True)
         worker_args = [
             {
                 "config": config.model_dump(mode="json"),
                 "raw_dir": str(raw_dir),
                 "user_id": user_id,
+                "group_index": index,
+                "part_dir": str(part_dir),
                 "objects": keys,
             }
-            for user_id, keys in groups
+            for index, (user_id, keys) in enumerate(groups)
         ]
+        results: dict[int, dict] = {}
         if len(worker_args) == 1:
             # Single group: run inline, no pool overhead.
-            _absorb(_process_user_group(worker_args[0]))
+            results[0] = _process_user_group(worker_args[0])
         else:
             with ProcessPoolExecutor(max_workers=max(1, workers)) as pool:
-                futures = [pool.submit(_process_user_group, a) for a in worker_args]
+                futures = {
+                    pool.submit(_process_user_group, a): a["group_index"]
+                    for a in worker_args
+                }
                 for done, future in enumerate(as_completed(futures), start=1):
                     try:
                         result = future.result()
                     except Exception as exc:  # noqa: BLE001 - a failed group must not kill the day
                         logger.error("sync_day: user group crashed: %s", exc)
                         result = {"error": f"{type(exc).__name__}: {exc}"}
-                    _absorb(result)
-                    if done % 10 == 0:
-                        # Periodic flush: an OOM kill must not lose an
-                        # entire day's output to block buffering.
-                        out_f.flush()
+                    results[futures[future]] = result
                     if done % 20 == 0 or done == len(futures):
                         logger.info(
-                            "sync_day: progress %d/%d groups sessions=%d",
+                            "sync_day: groups done %d/%d sessions=%d",
                             done,
                             len(futures),
                             session_count,
                         )
+        # Deterministic output: write parts in submit order (N2, review
+        # round-3) — completion order would make merged byte-order vary
+        # between --force runs and break reproducibility.
+        for written, group_index in enumerate(sorted(results), start=1):
+            _absorb(results[group_index])
+            if written % 10 == 0 or written == len(results):
+                # Periodic flush: an OOM kill must not lose an entire
+                # day's output to block buffering.
+                out_f.flush()
         out_f.flush()
+        shutil.rmtree(part_dir, ignore_errors=True)
 
     logger.info("sync_day: wrote %s records to %s", session_count, output_path)
 
