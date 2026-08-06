@@ -61,15 +61,18 @@ DB_PATH=data.duckdb ./.venv/bin/streamlit run claw_data_filter/web/app.py --serv
 oss-loader config --ak <AK> --sk <SK>   # 凭据管理（~/.oss_loader/config，0600；env: TOS_AK/TOS_SK/TOS_ENDPOINT/TOS_BUCKET）
 oss-loader ls [-d] <前缀>                # 列举（目录模式 -d）
 oss-loader cat <对象> [--head|--pretty]  # 查看
-oss-loader download <前缀> --dest <dir>  # 并发下载 + checkpoint 断点续传（marker 在 work/download_checkpoints/）
-oss-loader sync --date YYYYMMDD          # 下载→重建→聚类合并→merged/<date>.jsonl
+oss-loader download <前缀> --dest <dir>  # 并发下载 + 对象级 checkpoint + 大小校验
+oss-loader sync --date YYYYMMDD [--force] [--max-parse-errors]  # 下载→重建→聚类→合并→抽样（fcntl 单实例锁）
+oss-loader sample --date YYYYMMDD       # 人工 review 抽样（每模型中位数 + p75 长样本）
+oss-loader status [--date]              # 各日期管道状态
+oss-loader archive --date YYYYMMDD      # 原始快照按日 tar（不压缩）
 ```
 
 - 数据源：bucket `prod-chat-api-log`（外网端点 `tos-cn-shanghai.volces.com`；内网跨地域不可达，已放弃）。对象路径 `maas-api-llm/chat-api-log/<YYYYMMDD>/<user_id>/<trace_id>.json`。
-- 每个对象 = 一次 API 调用的完整日志：`request_param.messages`（完整累积上下文）+ `respose_content`（两种形态：u2 的流式 chunks 列表 / glm 的完整 chat.completion dict）+ 顶层 `model`/`code`/`trace_id`。
-- 核心模块：`oss_loader/merge.py`（parse_snapshot / SessionBuilder 前缀聚类 / merge_session thought 对齐 / to_unisound_record）。
-- 关键机制（实测）：快照 k 的输出 = 重建(k)，出现在快照 k+1 的 messages 追加位置；user_id 目录≠单会话（前缀聚类）；OpenClaw 心跳消息原地更新（比较时归一化时间戳）；纯工具轮输出为换行（比较 strip 后）。
-- 运行时目录（download/merged/archive/work/）已 gitignore。
+- 每个对象 = 一次 API 调用的完整日志：`request_param.messages`（完整累积上下文）+ `respose_content`（**四种形态**：OpenAI 流式 chunks / OpenAI 完整 dict / Anthropic SSE 流 / Anthropic 非流式 message dict）+ 顶层 `model`/`code`/`trace_id`。
+- 核心模块：`oss_loader/merge.py`（parse_snapshot 四格式重建 / SessionBuilder 严格包含聚类+等长去重+内存释放 / merge_session 位置对齐+model 全覆盖 / to_unisound_record 双锚轮）。
+- 关键机制（实测）：快照 k 的输出 = 重建(k)，出现在快照 k+1 的 messages 追加位置；user_id 目录≠单会话（前缀聚类）；OpenClaw 心跳消息原地更新（比较时归一化时间戳）；reasoning 字段随模型（reasoning_content vs reasoning）且**回灌剥离**（只在产生它的快照里，逐快照提取）；tool 结果后 user 插话用**双锚轮**（User+Tool+Assistant）保留。
+- 运行时目录（download/merged/samples/archive/work/）已 gitignore；sync 单实例锁（work/sync.lock）+ 生产 merged 原子备份（.bak）。
 
 # 架构概览
 

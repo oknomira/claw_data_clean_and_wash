@@ -10,54 +10,65 @@
 4. round feedback 本阶段跳过。
 5. 独立 OSS loader CLI（人类可直接使用）；旧文档已归档至 `../archive/`。
 
-## 已验证的数据事实（2026-08-04 实测）
+## 已验证的数据事实（2026-08-04/05/06 实测）
 
 - Bucket：`prod-chat-api-log`（login info 中 "chat-api-log" 为简称，真名见 Bucket 域名前缀）。
 - 访问：tosutil 原生协议 + 外网端点 `tos-cn-shanghai.volces.com` 可用。**内网端点 `.ivolces.com` 不可达（决策：不再尝试）**——根因：桶在上海（cn-shanghai），本机在北京地域，火山云不支持跨地域内网互通。**方向：以外网直接下载推进**。S3 兼容端点签名后报 `InvalidPathAccess`，不使用。
 - 对象路径：`maas-api-llm/chat-api-log/<YYYYMMDD>/<user_id>/<trace_id>.json`
+- 规模（20260804）：74,287 个快照、25GB、276 个用户组；单文件 60KB~600KB（3 个源端损坏文件除外）。
 - 每个 JSON = 一次 API 调用的完整日志：
   - 顶层：`id`(自增)、`trace_id`(文件名)、`user_id`、`model`、`code`(0=正常)、时间戳、token 统计（含 cache_read_tokens）
-  - `request_param`：完整累积上下文 `messages`（system/user/assistant/tool）+ `tools`（OpenAI 格式）+ `stream`/`tool_choice`
-  - `respose_content`：OpenAI 流式 chunk 列表（含 `delta.reasoning_content`），与 u2claw `response` 字段同构；**一份日志的输出流可能含多轮 agent 循环**（assistant→tool→assistant...）
-- 会话关系：**user_id 目录 ≠ 单会话**。长会话是多快照前缀链（a ⊂ b ⊂ c，逐次包含）；短请求同目录下是多个独立请求（前缀共享 0）。聚类必须靠消息前缀，不能按目录。
-- 消息里 assistant **无** reasoning 字段（推理只在各自快照的 respose_content 中）→ 历史轮 thought 必须逐快照重建保留。
-- 模型不唯一：抽样见到 u2 与 glm-5.2。system 是 40KB+ 模板（如 OpenClaw），含 markdown 格式工具描述（非结构化）+ 行为约束。
-- 规模粗估：~213 用户目录/天，单长会话 ~60 快照/天，单文件 60KB~600KB。
+  - `request_param`：完整累积上下文 `messages`（system/user/assistant/tool）+ `tools`（**两种格式**：OpenAI 包装 `{type:function,...}` 与 glm 直接格式 `{name,input_schema}`）+ `stream`/`tool_choice`
+  - `respose_content`：**四种形态**（2026-08-06 全量确认）：
+    1. OpenAI 流式 chunk 列表（u2 等，delta.reasoning_content）
+    2. OpenAI 完整 chat.completion dict（glm 等，message.reasoning_content）
+    3. **Anthropic SSE 事件流**（32% 的 glm 快照，Claude Code 类：content_block_delta 的 text_delta/thinking_delta/input_json_delta）
+    4. **Anthropic 非流式完整 message dict**（`{"type":"message",...}`，1.96% 的 glm 快照）
+- **reasoning 字段命名随模型**：`reasoning_content`（glm-5.2/qwen3.7-plus/kimi-k3/u2-preview）vs `reasoning`（u2/u2-med/u2-tts）；Anthropic 消息用 content 块（thinking/tool_use/tool_result）。**回灌剥离**：reasoning 只存在于产生它的快照，后续快照回灌时被剥离 → 必须逐快照提取。
+- 会话关系：**user_id 目录 ≠ 单会话**。长会话是多快照前缀链（a ⊂ b ⊂ c，逐次包含）；短请求同目录下是多个独立请求（前缀共享 0）。聚类必须靠消息前缀，不能按目录。工具轨迹常见 `assistant(tc) → tool → user 插话 → assistant`（tool 结果需双锚轮保留）。
+- 模型不唯一：u2 / glm-5.2 / kimi-k3 / u2-med / qwen3.7-plus / u1-insuremed / u2-tts / u2-preview / u2-asr 等 9 种。system 是 40KB+ 模板（如 OpenClaw），含 markdown 格式工具描述（非结构化）+ 行为约束。
 
-## 设计决策汇总（grill 拷问结论，2026-08-04）
+## 设计决策汇总（grill 拷问结论，2026-08-04；落实状态 2026-08-06）
 
-| # | 决策点 | 结论 |
-|---|---|---|
-| 1 | 会话聚类 | **前缀匹配聚类**（user_id + 消息前缀），复用/改造现有 `session_merge.py` 思路；同目录多链各自独立 |
-| 2 | 输出粒度 | **每日一个 JSONL**，每行一个完整 session；文件数最少（~213 行/天） |
-| 3 | Chosen/Rejected | **Chosen=Rejected=模型名**（日志顶层 model，如 u2）；单答案场景；不写 effort 后缀 |
-| 4 | 跨天会话 | **每日文件可重建**：会话跨天继续累计，当天以最新快照为准重新生成该行 |
-| 5 | thought 保留 | **逐快照重建**：每个快照的 respose_content 重建本轮输出（reasoning_content→thought），累积完整会话 |
-| 6 | 命名 | `domain=general`，`task_describe=api_log`（英文 query 加 `-en` 后缀沿用），`data_source=maas_service` |
-| 7 | id | **trace_id**（会话级、稳定、可溯源回 TOS 对象） |
-| 8 | system_prompt | **规则抽离**：工具描述移出（tools 用 request_param.tools 结构化定义），行为约束保留 |
-| 9 | 注入 user 消息 | 保留进 dialog（真实发往模型的消息，影响上下文） |
-| 10 | 失败快照 | code!=0：跳过输出重建，保留原始文件供追溯 |
-| 11 | loader 技术栈 | **tos Python SDK**（原生协议），不依赖 tosutil 子进程 |
-| 12 | 目录结构 | 标准三段式：download/（原始快照）、merged/（每日 JSONL）、archive/（按日 tar 不压缩）、work/ + logs/ |
-| 13 | 调度 | `sync` 命令 + 可选定时（cron/容器）；本阶段手动为主 |
-| 14 | 流式形态 | **边下边处理**：下载→解析重建→合并到内存会话表→按日落盘；处理完即归档，不保留小文件 |
-| 15 | 去重语义 | **快照级去重**（前缀合并 + 失败跳过），不做跨会话内容去重 |
-| 16 | CLI 命令集 | ls / cat / download / sync / status / archive / config 七个；**不做路径操作**（对象存储虚拟路径，ls 已覆盖） |
-| 17 | reasoning_effort | 源数据无该字段，**默认留空字符串**（格式规范明确"主要用于 log 数据"） |
-| 18 | 每轮 model | 该轮增量所属快照的顶层 model（会话中途换模型则各轮分别记录） |
+| # | 决策点 | 结论 | 落实 |
+|---|---|---|---|
+| 1 | 会话聚类 | **前缀匹配聚类**（user_id + 消息前缀） | ✅ 严格包含 + 等长去重（M2 修复后） |
+| 2 | 输出粒度 | **每日一个 JSONL**，每行一个完整 session | ✅ |
+| 3 | Chosen/Rejected | **Chosen=Rejected=模型名**；单答案场景；不写 effort 后缀 | ✅ |
+| 4 | 跨天会话 | **每日文件可重建**：跨天会话以最新快照为准重新生成 | ✅ |
+| 5 | thought 保留 | **逐快照重建**：reasoning_content→thought | ✅ 消息级提取 + 回灌剥离补偿 + 位置对齐 |
+| 6 | 命名 | `domain=general`，`task_describe=api_log`（英文 query 加 `-en`） | ✅ |
+| 7 | id | **trace_id** | ✅ |
+| 8 | system_prompt | **规则抽离**：工具描述移出，行为约束保留 | ⚠️ **未实现**（M5 遗留：原样保留，与 tools 重复存储，非丢失） |
+| 9 | 注入 user 消息 | 保留进 dialog | ✅ |
+| 10 | 失败快照 | code!=0：跳过输出重建，保留原始文件 | ✅ |
+| 11 | loader 技术栈 | **tos Python SDK**（原生协议） | ✅ |
+| 12 | 目录结构 | download/ + merged/ + archive/ + samples/ + work/ + logs/ | ✅ |
+| 13 | 调度 | `sync` 命令 + 可选定时 | ✅ fcntl 单实例锁 |
+| 14 | 流式形态 | **边下边处理**，按用户流式 | ✅ 两遍解析 + add 后释放内存 |
+| 15 | 去重语义 | **快照级去重** | ✅ 等长相同上下文 = 重复请求丢弃（duplicates_dropped） |
+| 16 | CLI 命令集 | config / ls / cat / download / sync / sample / archive / status | ✅ 不做路径操作 |
+| 17 | reasoning_effort | 源数据无该字段，**默认留空字符串** | ✅ |
+| 18 | 每轮 model | 该轮增量所属快照的顶层 model | ✅ 100% 覆盖 |
 
-## 任务规划
+## 里程碑状态
 
-1. **OSS loader CLI**（独立工具，见 `oss-loader-design.md`）：
-   - tos SDK 接入验证（原生端点、并发下载、断点续传、列举）
-   - config / ls / cat / download / status / archive 命令
-   - sync 主流程（下载 → 解析 → 合并 → 归档，见 `pipeline-design.md`）
-2. **快照重建模块**：respose_content 多轮输出重建（现有 `reconstruct_final_assistant_message` 只重建单条，需扩展为多轮 agent 循环重建）
-3. **会话合并模块**：前缀聚类 + 逐快照累积 + 每日 JSONL 重建
-4. **Unisound 输出映射**：v260804 规范字段落地（含 tools 抽离、thought/answer、model/reasoning_effort、Tool 消息字符串化）
-5. **吞吐与内存**：会话表换出策略、并发下载参数、归档节奏
-6. **交付与同步**（后期）：manydata 子路径落盘 + 定期 rsync 服务
+1. ✅ **M1**（08-04）：tos SDK 接入 + config/ls/cat/download（并发 + checkpoint 断点续传）
+2. ✅ **M2**（08-04）：sync 最小闭环（四格式重建 → 严格包含聚类 → 对齐合并 → 每日 JSONL）
+3. ✅ **M3**（08-05）：人工 review 抽样（每模型中位数 + p75 长样本）、archive/status、增量 marker、实测计时
+4. ✅ **Review round-1**（08-05）：SSE 格式、失败保护、每轮 model、对齐修复、tools 双格式、抽样策略
+5. ✅ **Review round-2**（08-06）：第四种格式、M1 性能回归、tool 结果双锚轮、thought-only 链、坏文件容忍
+6. ⏳ **遗留**：M5（system_prompt 工具抽离）、M6（排序稳定性）、9 项 MINOR
+7. ⏳ **M4**（后期）：manydata 交付路径 + rsync 同步服务
+
+## 任务规划（更新）
+
+1. ✅ **OSS loader CLI**：config/ls/cat/download/sync/sample/archive/status 八命令 + 单实例锁
+2. ✅ **快照重建模块**：四格式输出重建（OpenAI 流式/完整 dict/Anthropic SSE/Anthropic message dict）；"多轮 agent 循环重建"经实测**不需要**（单轮输出重建足够，review 确认）
+3. ✅ **会话合并模块**：严格包含聚类 + 逐快照对齐 + 每日 JSONL 流式落盘
+4. ✅ **Unisound 输出映射**：v260804 字段（含 tools 双格式、thought/answer、model/reasoning_effort、Tool 双锚轮）
+5. ✅ **吞吐与内存**：两遍解析 + add 后释放（峰值 47GB → 2GB）、精确计时（merge_write/parse 占 88%）
+6. ⏳ **M5/MINOR 清理**、**M4**（manydata 交付 + rsync）、**历史 7 天补跑**
 
 ## 环境备忘
 
