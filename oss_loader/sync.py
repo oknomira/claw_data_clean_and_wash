@@ -177,7 +177,7 @@ def sync_day(
             # all of a big user's snapshots at once - ~47GB before).
             _t = time.perf_counter()
             meta: list[tuple[str, str]] = []
-            for obj in objects:
+            for obj in keys:  # this user's objects only (per-user streaming)
                 key = obj.key
                 local = raw_dir / key.rsplit("/", 1)[-1]
                 if not local.exists():
@@ -207,8 +207,6 @@ def sync_day(
                 builder.add(parse_snapshot(key, payload))
             parsed_total += len(meta)
             timings["parse"] = timings.get("parse", 0.0) + time.perf_counter() - _t
-
-            _t = time.perf_counter()
             duplicates_total += builder.duplicates
             for session in builder.sessions():
                 chain = list(session)
