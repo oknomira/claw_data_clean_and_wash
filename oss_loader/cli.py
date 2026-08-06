@@ -179,6 +179,17 @@ def sync(ctx, date_str, workers, max_keys, no_sample, force):
     cfg = _require_config(ctx)
     date_str = date_str or _default_date()
     client = TosClient(cfg)
+    # Single-instance guard: concurrent syncs corrupt the merged output
+    # (two processes truncate/write the same file). This happened on
+    # 2026-08-06; the lock is non-blocking so a second instance fails fast.
+    import fcntl
+
+    cfg.work_dir.mkdir(parents=True, exist_ok=True)
+    lock_fd = open(cfg.work_dir / "sync.lock", "w")
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise click.ClickException("another sync is running (work/sync.lock held)")
     click.echo(f"Syncing {date_str} ...")
     summary = sync_day(
         client,
