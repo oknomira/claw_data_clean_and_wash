@@ -148,6 +148,26 @@ class TestParseSnapshot:
         assert tcs[0]["function"]["name"] == "Read"
         assert tcs[0]["function"]["arguments"] == {"path": "/x"}
 
+    def test_anthropic_nonstreamed_message_shape(self):
+        """Anthropic non-streamed full message dict (type=message)."""
+        payload = _chunk_snapshot("k", "u1", "t1", [SYS])
+        payload["respose_content"] = {
+            "type": "message",
+            "role": "assistant",
+            "content": [
+                {"type": "thinking", "thinking": "think here"},
+                {"type": "text", "text": "answer here"},
+                {"type": "tool_use", "id": "tu1", "name": "Read", "input": {"path": "/x"}},
+            ],
+            "stop_reason": "tool_use",
+        }
+        snap = parse_snapshot("k", payload)
+        assert snap.rebuilt is not None
+        assert snap.rebuilt.answer == "answer here"
+        assert snap.rebuilt.thought == "think here"
+        assert snap.rebuilt.finish_reason == "tool_use"
+        assert snap.rebuilt.tool_calls[0]["function"]["name"] == "Read"
+
     def test_failed_snapshot_kept(self):
         payload = _chunk_snapshot("k", "u1", "t1", [SYS], code=400)
         snap = parse_snapshot("k", payload)

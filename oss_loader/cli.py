@@ -171,8 +171,9 @@ def download(ctx, url, dest, workers, force, max_keys):
 @click.option("--max-keys", type=int, default=0, help="Process at most N objects (0 = all)")
 @click.option("--no-sample", is_flag=True, help="Skip per-model review samples")
 @click.option("--force", is_flag=True, help="Re-run even if the date is up to date")
+@click.option("--max-parse-errors", default=5, show_default=True, help="Tolerated unparsable source objects before marking incomplete")
 @click.pass_context
-def sync(ctx, date_str, workers, max_keys, no_sample, force):
+def sync(ctx, date_str, workers, max_keys, no_sample, force, max_parse_errors):
     """Download one day, merge sessions, write merged/<date>.jsonl."""
     from oss_loader.sync import sync_day
 
@@ -199,6 +200,7 @@ def sync(ctx, date_str, workers, max_keys, no_sample, force):
         max_keys=max_keys,
         sample=not no_sample,
         force=force,
+        max_parse_errors=max_parse_errors,
     )
     for key, value in sorted(summary.items()):
         click.echo(f"  {key} = {value}")

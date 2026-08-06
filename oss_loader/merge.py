@@ -239,6 +239,30 @@ def _rebuild_output(respose: Any) -> RebuiltTurn | None:
             finish_reason=extract_finish_reason(respose),
         )
     if isinstance(respose, dict):
+        if respose.get("type") == "message":
+            # Anthropic non-streamed full message (verified: 1,456 glm
+            # snapshots): content is a block list with text/thinking/
+            # tool_use, stop_reason at top level.
+            content = respose.get("content") or []
+            answer = "".join(
+                _extract_text(part.get("text"))
+                for part in content
+                if isinstance(part, dict) and part.get("type") == "text"
+            )
+            thought = "".join(
+                _extract_text(part.get("thinking") or part.get("text"))
+                for part in content
+                if isinstance(part, dict) and part.get("type") == "thinking"
+            )
+            tool_calls = _extract_tool_calls_from_content(content)
+            if not (answer or thought or tool_calls):
+                return None
+            return RebuiltTurn(
+                answer=answer,
+                thought=thought,
+                tool_calls=tool_calls,
+                finish_reason=respose.get("stop_reason"),
+            )
         choices = respose.get("choices") or []
         if not choices:
             return None
@@ -265,6 +289,14 @@ def _extract_text(content: Any) -> str:
                     parts.append(part.get("text", ""))
                 elif part.get("type") == "image_url":
                     parts.append("[image]")
+                elif part.get("type") == "tool_result":
+                    # Anthropic tool_result blocks (role=user) carry the
+                    # tool's actual output; dropping them left 88.6% of
+                    # User turns empty (review M3, 2026-08-06).
+                    result_content = part.get("content") or part.get("text") or ""
+                    extracted = _extract_text(result_content)
+                    if extracted:
+                        parts.append(extracted)
         return "".join(parts)
     return str(content) if content else ""
 
@@ -523,9 +555,13 @@ def merge_session(snapshots: list[Snapshot]) -> MergedSession:
     # It is the output of the latest request, so it cannot already be in
     # the request context; a presence check would wrongly drop it whenever
     # the answer text repeats an earlier turn (M1). An empty answer with
-    # tool_calls still counts as a turn.
+    # tool_calls still counts as a turn; a thought-only turn (finish_reason
+    # = length with reasoning but truncated/empty answer, review M2) must
+    # also survive - dropping it loses 3-5KB of real reasoning per chain.
     last_rebuilt = latest.rebuilt
-    if last_rebuilt is not None and (last_rebuilt.answer.strip() or last_rebuilt.tool_calls):
+    if last_rebuilt is not None and (
+        last_rebuilt.answer.strip() or last_rebuilt.tool_calls or last_rebuilt.thought.strip()
+    ):
         messages.append(
             {
                 "role": "assistant",
@@ -724,6 +760,11 @@ def _build_dialog(session: MergedSession) -> list[dict[str, Any]]:
     turns: list[dict[str, Any]] = []
     pending_anchor: dict[str, Any] | None = None
     reusable_anchor: dict[str, Any] | None = None
+    # Unconsumed tool results: a tool result followed by a user interjection
+    # (assistant(tc) -> tool -> user -> assistant) must not be dropped by
+    # the user anchor replacing the tool anchor. The turn then carries BOTH
+    # User and Tool (dual-anchor extension, decision 2026-08-06).
+    reusable_tool: list[str] | None = None
 
     for index, message in enumerate(session.messages):
         role = message.get("role")
@@ -740,6 +781,7 @@ def _build_dialog(session: MergedSession) -> list[dict[str, Any]]:
             else:
                 pending_anchor = {"kind": "Tool", "Tool": [content]}
             reusable_anchor = pending_anchor
+            reusable_tool = pending_anchor["Tool"]
             continue
         if role != "assistant":
             continue
@@ -764,8 +806,12 @@ def _build_dialog(session: MergedSession) -> list[dict[str, Any]]:
         turn: dict[str, Any] = {"turn_id": len(turns) + 1, "loss": True}
         if anchor["kind"] == "User":
             turn["User"] = anchor.get("User", "")
+            if reusable_tool is not None:
+                # user interjected after a tool result: keep both anchors
+                turn["Tool"] = reusable_tool
         else:
             turn["Tool"] = anchor.get("Tool", [])
+        reusable_tool = None
         turn["Assistant"] = assistant
         turns.append(turn)
         pending_anchor = None

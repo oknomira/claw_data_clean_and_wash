@@ -73,6 +73,7 @@ def sync_day(
     sample: bool = True,
     per_model: int = 2,
     force: bool = False,
+    max_parse_errors: int = 5,
 ) -> dict[str, int]:
     """Download one day's snapshots, merge sessions, write merged JSONL.
 
@@ -159,7 +160,7 @@ def sync_day(
             # ── download this user's objects ──
             _t = time.perf_counter()
             stats = client.download(
-                objects,
+                keys,  # this user's objects only (per-user streaming)
                 raw_dir,
                 workers=workers,
                 checkpoint_dir=config.work_dir / "download_checkpoints",
@@ -236,11 +237,21 @@ def sync_day(
 
     # Mark processed with the object count for incremental skip next run
     # (skipped in debug mode). NEVER mark a day processed when any download
-    # or parse failed: a flaky external link must not silently make the
-    # day's sessions permanently disappear (they'd be skipped forever).
-    incomplete = failed_total > 0 or parse_errors > 0
+    # failed (a flaky external link must not silently make the day's
+    # sessions permanently disappear). A small number of parse errors is
+    # tolerated - the source objects themselves are corrupt (verified on
+    # 2026-08-06: 3 sHHT objects re-downloaded byte-identical and still
+    # fail JSON parsing), so strict incompleteness would deadlock the day
+    # in a permanent --force loop.
+    incomplete = failed_total > 0 or parse_errors > max_parse_errors
     if not debug_mode and not incomplete:
         marker_path.write_text(str(len(objects)), encoding="utf-8")
+    elif parse_errors > 0:
+        logger.warning(
+            "sync_day: %s parse errors tolerated (max_parse_errors=%s), day marked complete",
+            parse_errors,
+            max_parse_errors,
+        )
 
     if sample and not debug_mode:
         from oss_loader.sample import sample_day as _sample_day
