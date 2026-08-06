@@ -71,8 +71,8 @@ TOS 对象流 ──下载并发──▶ 解析重建 ──▶ 会话累积(�
 - **M1 性能回归**：per-user download 误传全量 objects（2,050 万次冗余 skip 检查，24 分钟/轮）→ 改传 keys，download 1,452s → 7.7s，总时长 61 → 38 分钟。
 - **tool 结果双锚轮**（用户决策 2026-08-06）：`_extract_text` 提取 Anthropic tool_result 块（User 空文本 88.6% → 0.1%）；tool 结果后 user 插话时轮结构扩展为 User+Tool+Assistant 并存（Tool 结果轮 0 → 105,998，双锚轮 2,403）。
 - **thought-only 链保留**：finish_reason=length 的纯推理轮（3-5KB reasoning/条，932 条链）不再被 empty-dialog 丢弃。
-- 全量验证（20260804）：37,122 会话（+1,602 恢复）、thought 491,391、tool_calls 232 万、model 100%、垃圾空轮 0、status=completed。
-- 已知遗留：M5（system_prompt 工具描述抽离，决策 #8 未实现——重复存储非丢失）、M6（request_time 并列排序稳定性）、9 项 MINOR。
+- 全量验证（20260804，review round-3 修复后 2026-08-06 重建）：36,487 会话（745 全失败链按决策 #10 跳过并统计）、**Tool 轮 2,243,766**（F1 把 Anthropic user[tool_result] 归入 Tool 字段——修复前仅 105,998 只含 OpenAI 协议）、双锚轮 57,751、User 轮 269,953（空文本 0.0%）、thought 479,096、tool_calls 226 万、model 100%、status=completed。
+- 已知遗留：M5（system_prompt 工具描述抽离——**探查确认存在脚手架部分工具注入行为**，抽离规则设计见 data_probe.md）、M6（request_time 并列排序稳定性）、**F5**（失败结尾链第三次读盘，影响面小暂不做）、F12 占位（query_source/scaffold 空串待回填）、F4（跨 user 并行，parse 67.2% 确认后建议实施）、9 项 MINOR。
 
 ## 吞吐与资源
 
@@ -93,7 +93,7 @@ TOS 对象流 ──下载并发──▶ 解析重建 ──▶ 会话累积(�
    - **status**：`oss-loader status [--date]`，各日期 raw/merged/samples/archive 状态。
    - **增量跳过**：`work/processed/<date>.marker` 记录已处理对象数，对象数不变（历史日期）跳过全量重解析，`--force` 重跑；当天数据增长时每次重跑全量解析（~5 分钟可接受）。
    - 吞吐调优评估：解析 ThreadPool 仅 1.3x（GIL 限制），收益不抵复杂度，未实施。
-   - **实测计时**（20260804 全量重跑，930.6s = 15.5 分钟）：list 81.1s（8.7%）/ parse 286.6s（30.8%）/ merge_write 534.3s（57.4%，最大头）/ sample 24.4s / download 4.2s（全 skip）。优化应优先 merge_write（聚类+合并）与 parse。
+   - **实测计时**（20260804 全量重跑，1527.4s = 25.5 分钟；F2 计时修复后的真实口径，2026-08-06）：list 313.6s（20.5%，本次跨地域链路慢） / parse 1025.8s（**67.2%，真实最大头**）/ merge_write 88.7s（5.8%）/ sample 91.2s / download 8.1s（全 skip）。**旧结论"merge_write 57.4% 为最大头"是计时 bug 的产物（parse 起点未重置，merge_write 实含 parse，total 重复计数），已废弃**。优化应优先 parse（按 user 组跨进程并行，见 review round-3 F4）。
 4. M4（后期）：manydata 交付路径 + rsync 同步服务
 
 ## M3：人工 review 抽样机制（2026-08-05 新增）

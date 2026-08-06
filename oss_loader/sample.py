@@ -47,16 +47,19 @@ def sample_day(
     # A pure median pick yields only single-turn requests for models whose
     # sessions are mostly short (kimi-k3 median = 1 turn), which hides any
     # real interaction structure. So the 2nd sample is drawn near p75.
+    # The p75 percentile must be read from the turn-count-sorted list
+    # (by_turns); indexing the distance-sorted list picked an arbitrary
+    # near-median element instead (F8, review round-3).
     chosen: dict[str, list[tuple[int, int, int]]] = defaultdict(list)
     for model, entries in index.items():
-        ordered = sorted(entries, key=lambda e: e[1])
-        n = len(ordered)
-        median_turns = ordered[n // 2][1]
-        ordered.sort(key=lambda e: (abs(e[1] - median_turns), e[1]))
+        by_turns = sorted(entries, key=lambda e: e[1])
+        n = len(by_turns)
+        median_turns = by_turns[n // 2][1]
+        ordered = sorted(by_turns, key=lambda e: (abs(e[1] - median_turns), e[1]))
         for line_number, turns in ordered[: max(1, per_model - 1)]:
             chosen[model].append((line_number, turns, median_turns))
         if per_model > 1 and n > 1:
-            p75 = ordered[-1][1] if n < 4 else ordered[min(n - 1, int(n * 0.75))][1]
+            p75 = by_turns[-1][1] if n < 4 else by_turns[min(n - 1, int(n * 0.75))][1]
             # avoid picking the same sample twice when n is tiny
             candidates = [e for e in entries if e not in {tuple(x[:2]) for x in chosen[model]}]
             if candidates:

@@ -85,3 +85,18 @@ class TestSampleDay:
         cfg = _config(tmp_path)
         with pytest.raises(FileNotFoundError):
             sample_day(cfg, "20260804")
+
+
+class TestP75Selection:
+    """F8 regression: the p75 sample must come from the turn-count-sorted
+    list. With turns 1..10 (median 6), indexing the median-distance-sorted
+    list picked the turn-2 sample; the true p75 of turn counts is 8."""
+
+    def test_p75_read_from_turn_sorted_list(self, tmp_path: Path):
+        cfg = _config(tmp_path)
+        records = [_record("m", n, f"id{n}") for n in range(1, 11)]
+        _write_merged(cfg, records)
+        sample_day(cfg, "20260804", per_model=2)
+        manifest = json.loads((cfg.samples_dir / "20260804" / "manifest.json").read_text())
+        turns = sorted(s["turns"] for s in manifest["samples"])
+        assert turns == [6, 8]

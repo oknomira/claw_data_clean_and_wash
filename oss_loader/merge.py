@@ -60,7 +60,7 @@ class Snapshot:
     model: str
     request_time: str | None
     code: int = 0
-    messages: list[dict[str, Any]] = field(default_factory=list)
+    messages: list[dict[str, Any]] | None = field(default_factory=list)
     tools: list[dict[str, Any]] = field(default_factory=list)
     rebuilt: RebuiltTurn | None = None
     system_prompt: str = ""
@@ -158,11 +158,14 @@ def _rebuild_anthropic_sse(events: list[dict[str, Any]]) -> RebuiltTurn | None:
     tool_calls = []
     for index in sorted(tool_blocks):
         block = tool_blocks[index]
-        arguments = block["arguments"]
+        raw_arguments = block["arguments"]
         try:
-            arguments = json.loads(arguments) if arguments.strip() else {}
+            arguments = json.loads(raw_arguments) if raw_arguments.strip() else {}
         except json.JSONDecodeError:
-            arguments = {}
+            # Never silently drop tool arguments: keep the raw string in a
+            # fallback key so the loss stays observable (F3, review round-3).
+            logger.warning("Anthropic SSE tool_use arguments not valid JSON, keeping raw string")
+            arguments = {"_raw_arguments": raw_arguments}
         tool_calls.append(
             {
                 "id": block["id"],
@@ -287,7 +290,7 @@ def _extract_text(content: Any) -> str:
             if isinstance(part, dict):
                 if part.get("type") == "text":
                     parts.append(part.get("text", ""))
-                elif part.get("type") == "image_url":
+                elif part.get("type") == "image_url" or part.get("type") == "image":
                     parts.append("[image]")
                 elif part.get("type") == "tool_result":
                     # Anthropic tool_result blocks (role=user) carry the
@@ -299,6 +302,39 @@ def _extract_text(content: Any) -> str:
                         parts.append(extracted)
         return "".join(parts)
     return str(content) if content else ""
+
+
+def _split_user_blocks(content: Any) -> tuple[list[str], str]:
+    """Split a user message's content into (tool_result texts, user text).
+
+    Anthropic expresses tool results as user messages with tool_result
+    content blocks; OpenAI uses a separate {role: tool} message. Splitting
+    normalizes both protocols so tool results land in the Tool field and
+    the remaining text stays in User (F1, review round-3).
+    """
+    if not isinstance(content, list):
+        return [], _extract_text(content)
+    tool_texts: list[str] = []
+    user_parts: list[str] = []
+    for part in content:
+        if not isinstance(part, dict):
+            extracted = _extract_text(part)
+            if extracted:
+                user_parts.append(extracted)
+            continue
+        block_type = part.get("type")
+        if block_type == "tool_result":
+            result_content = part.get("content") or part.get("text") or ""
+            extracted = _extract_text(result_content)
+            if extracted:
+                tool_texts.append(extracted)
+        elif block_type == "text":
+            text = part.get("text") or ""
+            if text:
+                user_parts.append(text)
+        elif block_type in ("image_url", "image"):
+            user_parts.append("[image]")
+    return tool_texts, "".join(user_parts)
 
 
 # ── clustering by message prefix ─────────────────────────────────────
@@ -511,27 +547,20 @@ def merge_session(snapshots: list[Snapshot]) -> MergedSession:
     # turns, otherwise 97.6% of dialog turns end up with an empty model.
     # Snapshots are prefixes of the final conversation with stable message
     # positions (heartbeat rewrites rewrite in place, not shift), so the
-    # snapshot-local index maps directly - no per-message search.
+    # snapshot-local index maps directly - no per-message search; the
+    # fallback text search is bounded to the snapshot's own span (F9).
     # Uses lightweight entries (full messages are released after
     # clustering; see SessionBuilder._release).
     for snap in ok_snapshots:
-        for msg_index, _, _ in _snapshot_entries(snap):
+        span = snap._msg_count if snap.messages is None else len(snap.messages)
+        for msg_index, content_text, reasoning in _snapshot_entries(snap):
             if msg_index < len(messages):
                 model_by_index.setdefault(msg_index, snap.model)
-
-    # ── 1. Per-snapshot reasoning recall (thought) ──
-    # Reasoning fields live ONLY in the snapshot that produced them: the
-    # request context backfill strips them in later snapshots (verified:
-    # glm has 77k non-empty reasoning_content across snapshots but almost
-    # none in the latest snapshot's messages). Align each snapshot's
-    # reasoning-carrying assistant messages into the final conversation.
-    for snap in ok_snapshots:
-        for msg_index, content_text, reasoning in _snapshot_entries(snap):
             if not reasoning:
                 continue
             idx = msg_index
             if idx >= len(messages) or _extract_text(messages[idx].get("content")) != content_text:
-                idx = _find_assistant_index(messages, content_text)
+                idx = _find_assistant_index(messages, content_text, end=span)
             if idx is not None and idx < len(messages):
                 thought_by_index[idx] = reasoning
 
@@ -609,56 +638,6 @@ def _snapshot_entries(snap: Snapshot) -> list[tuple[int, str, str]]:
     return entries
 
 
-def _align_message(
-    messages: list[dict[str, Any]],
-    snap_messages: list[dict[str, Any]],
-    msg_index: int,
-    target: dict[str, Any],
-) -> int | None:
-    """Align a snapshot message into the final conversation.
-
-    Position-window first (O(1): heartbeat rewrites keep message positions
-    stable, and repeated contents elsewhere in the session must not capture
-    the alignment - M3), then exact-text search as a fallback.
-    """
-    idx = _find_by_position(messages, snap_messages, msg_index, target)
-    if idx is not None:
-        return idx
-    return _find_assistant_index(messages, target.get("content") or "")
-
-
-def _find_by_position(
-    messages: list[dict[str, Any]],
-    snap_messages: list[dict[str, Any]],
-    msg_index: int,
-    target: dict[str, Any],
-) -> int | None:
-    """Locate a snapshot message in the final conversation by position.
-
-    The final conversation is the latest snapshot's messages; earlier
-    snapshots are prefixes whose message positions stay stable across
-    rewrites (heartbeat timestamps are rewritten in place, not shifted),
-    so a small window around the snapshot-local index suffices.
-    """
-    if msg_index >= len(messages):
-        return None
-    window = messages[max(0, msg_index - 3) : msg_index + 4]
-    candidates = [
-        (abs(i + max(0, msg_index - 3) - msg_index), i + max(0, msg_index - 3))
-        for i, m in enumerate(window)
-        if m.get("role") == "assistant"
-        and _extract_text(m.get("content")) == _extract_text(target.get("content"))
-    ]
-    if candidates:
-        return min(candidates)[1]
-    # Fall back to reasoning-text match inside the window.
-    target_reasoning = _extract_reasoning(target)
-    for i, m in enumerate(window):
-        if m.get("role") == "assistant" and _extract_reasoning(m) == target_reasoning:
-            return i + max(0, msg_index - 3)
-    return None
-
-
 def _align_output(messages: list[dict[str, Any]], snap: Snapshot) -> int | None:
     """Locate this snapshot's rebuilt output within the final messages.
 
@@ -687,7 +666,7 @@ def _align_output(messages: list[dict[str, Any]], snap: Snapshot) -> int | None:
 
 
 def _find_assistant_index(
-    messages: list[dict[str, Any]], answer: str, start: int = 0
+    messages: list[dict[str, Any]], answer: str, start: int = 0, end: int | None = None
 ) -> int | None:
     """Locate the assistant message whose content equals answer (or prefix).
 
@@ -695,10 +674,11 @@ def _find_assistant_index(
     '\\n\\n\\n' while the message content is '' (observed for finish_reason
     = tool_calls), and short answers may carry stray newlines.
     """
+    upper = len(messages) if end is None else min(end, len(messages))
     probe = _extract_text(answer).strip()
     if not probe:
         return None
-    for i in range(max(0, start), len(messages)):
+    for i in range(max(0, start), upper):
         m = messages[i]
         if m.get("role") != "assistant":
             continue
@@ -707,7 +687,7 @@ def _find_assistant_index(
             return i
     # prefix fallback for long answers
     short = probe[:120]
-    for i in range(max(0, start), len(messages)):
+    for i in range(max(0, start), upper):
         m = messages[i]
         if m.get("role") != "assistant":
             continue
@@ -726,8 +706,12 @@ def to_unisound_record(session: MergedSession) -> dict[str, Any]:
     query_text = ""
     for m in reversed(session.messages):
         if m.get("role") == "user":
-            query_text = _extract_text(m.get("content"))
-            break
+            # Skip tool-result-only user messages (Anthropic protocol):
+            # a query is the user's own text, not the tool's output.
+            _, user_text = _split_user_blocks(m.get("content"))
+            if user_text:
+                query_text = user_text
+                break
     task_describe = TASK_DESCRIBE
     if _looks_english(query_text):
         task_describe = f"{TASK_DESCRIBE}-en"
@@ -771,8 +755,20 @@ def _build_dialog(session: MergedSession) -> list[dict[str, Any]]:
         if role in ("system", "developer"):
             continue
         if role == "user":
-            pending_anchor = {"kind": "User", "User": _extract_text(message.get("content"))}
-            reusable_anchor = pending_anchor
+            # Anthropic user messages may carry tool_result content blocks
+            # (the tool's output); split them off so they land in Tool just
+            # like the OpenAI {role: tool} message (F1, review round-3).
+            tool_texts, user_text = _split_user_blocks(message.get("content"))
+            if tool_texts:
+                if pending_anchor and pending_anchor["kind"] == "Tool":
+                    pending_anchor["Tool"].extend(tool_texts)
+                else:
+                    pending_anchor = {"kind": "Tool", "Tool": list(tool_texts)}
+                reusable_anchor = pending_anchor
+                reusable_tool = pending_anchor["Tool"]
+            if user_text or not tool_texts:
+                pending_anchor = {"kind": "User", "User": user_text}
+                reusable_anchor = pending_anchor
             continue
         if role == "tool":
             content = _extract_text(message.get("content"))
@@ -846,12 +842,17 @@ def _convert_tool_calls(tool_calls: list[dict[str, Any]]) -> list[dict[str, Any]
     result = []
     for tc in tool_calls:
         fn = tc.get("function") or {}
-        arguments = fn.get("arguments") or {}
-        if isinstance(arguments, str):
+        raw_arguments = fn.get("arguments") or {}
+        if isinstance(raw_arguments, str):
             try:
-                arguments = json.loads(arguments)
+                arguments = json.loads(raw_arguments)
             except json.JSONDecodeError:
-                arguments = {}
+                # Keep the raw string instead of silently dropping the
+                # arguments (F3, review round-3).
+                logger.warning("tool_calls arguments not valid JSON, keeping raw string")
+                arguments = {"_raw_arguments": raw_arguments}
+        else:
+            arguments = raw_arguments
         result.append(
             {
                 "type": "function",
@@ -887,7 +888,10 @@ def _convert_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
             try:
                 parameters = json.loads(parameters)
             except json.JSONDecodeError:
-                parameters = {}
+                # Keep the raw string instead of silently dropping the
+                # parameters (F3, review round-3).
+                logger.warning("tool parameters not valid JSON, keeping raw string")
+                parameters = {"_raw_parameters": parameters}
         result.append({"name": name, "parameters": parameters})
     return result
 

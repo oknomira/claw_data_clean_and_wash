@@ -374,3 +374,83 @@ class TestToUnisoundRecord:
         snap = parse_snapshot("a", payload)
         record = to_unisound_record(merge_session([snap]))
         assert record["tools"] == [{"name": "read", "parameters": {"type": "object"}}]
+
+
+# ── protocol consistency (F1, review round-3) ────────────────────────
+
+
+class TestProtocolConsistency:
+    """Same agent trajectory expressed in OpenAI vs Anthropic protocol
+    must produce identical dialog structure (F1 fix)."""
+
+    TOOL_CALL_TRAJECTORY = [
+        ("openai", [
+            SYS,
+            USER,
+            {"role": "assistant", "content": "",
+             "tool_calls": [{"id": "call_1", "type": "function",
+                             "function": {"name": "Read", "arguments": '{"path": "/a/b.md"}'}}]},
+            {"role": "tool", "content": "file content"},
+            {"role": "assistant", "content": "I read it"},
+        ]),
+        ("anthropic", [
+            SYS,
+            {"role": "user", "content": "Hello"},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1",
+                                               "name": "Read", "input": {"path": "/a/b.md"}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1",
+                                          "content": "file content"}]},
+            {"role": "assistant", "content": "I read it"},
+        ]),
+    ]
+
+    def _record(self, messages: list[dict]) -> dict:
+        payload = _chunk_snapshot("k", "u1", "t1", messages, output={"content": ""})
+        snap = parse_snapshot("k", payload)
+        return to_unisound_record(merge_session([snap]))
+
+    def test_tool_result_lands_in_tool_field(self):
+        """Both protocols: tool result → Tool field, user text → User field."""
+        rec = self._record(self.TOOL_CALL_TRAJECTORY[1][1])  # anthropic
+        assert rec["dialog"][0]["User"] == "Hello"
+        assert "Tool" not in rec["dialog"][0]
+        assert rec["dialog"][1]["Tool"] == ["file content"]
+        assert "User" not in rec["dialog"][1]
+
+    def test_openai_anthropic_identical_dialog(self):
+        dialogs = [self._record(m)["dialog"] for _, m in self.TOOL_CALL_TRAJECTORY]
+        a, b = dialogs
+        assert a == b
+        assert a[1]["Tool"] == ["file content"]
+        # tool_calls normalized to arguments-as-object in both protocols
+        assert a[0]["Assistant"]["tool_calls"][0]["function"]["arguments"] == {"path": "/a/b.md"}
+        assert a[1]["Assistant"]["answer"] == "I read it"
+
+    def test_mixed_message_dual_anchor(self):
+        """user text + tool_result in one Anthropic message → dual-anchor turn."""
+        messages = [
+            SYS,
+            {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1", "content": "result text"},
+                {"type": "text", "text": "and my follow-up"},
+            ]},
+            {"role": "assistant", "content": "got it"},
+        ]
+        rec = self._record(messages)
+        turn = rec["dialog"][0]
+        assert turn["User"] == "and my follow-up"
+        assert turn["Tool"] == ["result text"]
+
+    def test_pure_tool_result_not_polluting_query(self):
+        """task_describe must not be derived from tool output text."""
+        messages = [
+            SYS,
+            {"role": "user", "content": "你好"},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1",
+                                               "name": "Read", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1",
+                                          "content": "English tool output text here"}]},
+            {"role": "assistant", "content": "好的"},
+        ]
+        rec = self._record(messages)
+        assert rec["task_describe"] == "api_log"  # not api_log-en (query is Chinese)

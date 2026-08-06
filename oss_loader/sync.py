@@ -72,6 +72,7 @@ def sync_day(
     keep_raw: bool = True,
     sample: bool = True,
     per_model: int = 2,
+    archive: bool = False,
     force: bool = False,
     max_parse_errors: int = 5,
 ) -> dict[str, int]:
@@ -82,11 +83,17 @@ def sync_day(
     prefix = f"{DATA_ROOT}/{date_str}/"
     logger.info("sync_day: prefix=%s workers=%s", prefix, workers)
     timings: dict[str, float] = {}
+    total_start = time.perf_counter()
     _t = time.perf_counter()
     objects, _ = client.list_objects(prefix, limit=max_keys or 10_000_000)
     timings["list"] = time.perf_counter() - _t
     if max_keys:
         objects = objects[:max_keys]
+    # Defensive sort: _group_objects_by_user assumes key order (user_id
+    # contiguous) to keep one user's snapshots together. TOS returns keys
+    # sorted (S3 semantics), but an unsorted list would silently shatter
+    # sessions across groups (F10, review round-3).
+    objects.sort(key=lambda o: o.key)
     if not objects:
         logger.info("sync_day: no objects for %s", date_str)
         return {"date": date_str, "objects": 0, "sessions": 0, "output": None}
@@ -101,6 +108,13 @@ def sync_day(
         except (OSError, ValueError):
             last_count = -1
         if last_count == len(objects):
+            # Report the real session count instead of 0 on the skip path
+            # (F13, review round-3).
+            merged_path = config.merged_dir / f"{date_str}.jsonl"
+            skipped_sessions = 0
+            if merged_path.exists():
+                with open(merged_path, encoding="utf-8") as fh:
+                    skipped_sessions = sum(1 for _ in fh)
             logger.info("sync_day: %s up to date (%s objects), skipping", date_str, last_count)
             return {
                 "date": date_str,
@@ -109,8 +123,8 @@ def sync_day(
                 "skipped": 0,
                 "failed": 0,
                 "snapshots_parsed": 0,
-                "sessions": 0,
-                "output": str(config.merged_dir / f"{date_str}.jsonl"),
+                "sessions": skipped_sessions,
+                "output": str(merged_path),
                 "status": "up_to_date",
             }
 
@@ -125,6 +139,8 @@ def sync_day(
     parse_errors = 0
     parsed_total = 0
     duplicates_total = 0
+    failed_chains = 0
+    failed_chain_snapshots = 0
 
     # Debug mode (max_keys) must never overwrite the production merged file
     # or the processed marker: it writes a .debug.jsonl and skips the marker.
@@ -208,13 +224,30 @@ def sync_day(
                 builder.add(parse_snapshot(key, payload))
             parsed_total += len(meta)
             timings["parse"] = timings.get("parse", 0.0) + time.perf_counter() - _t
+            # Reset the stopwatch: merge_write must measure only the
+            # merge+write segment, not parse again (F2, review round-3).
+            _t = time.perf_counter()
             duplicates_total += builder.duplicates
             for session in builder.sessions():
                 chain = list(session)
                 # merge_session merges over the ok snapshots (code==0);
                 # its 'latest' is the last ok snapshot. Re-read that one's
                 # context - full messages were released after clustering.
-                ok_chain = [s for s in chain if s.ok] or chain
+                ok_chain = [s for s in chain if s.ok]
+                if not ok_chain:
+                    # All snapshots failed (code!=0): failed calls are
+                    # skipped for output rebuild (decision #10), so a chain
+                    # with no successful call has no output to export.
+                    # Skip it and record the scale (F13, review round-3).
+                    failed_chains += 1
+                    failed_chain_snapshots += len(chain)
+                    logger.warning(
+                        "sync_day: skipping all-failed session user=%s id=%s snapshots=%d",
+                        chain[0].user_id if chain else "?",
+                        chain[0].trace_id if chain else "?",
+                        len(chain),
+                    )
+                    continue
                 latest = ok_chain[-1]
                 if latest.messages is None:
                     latest.messages = _reload_messages(raw_dir, latest.key)
@@ -260,13 +293,26 @@ def sync_day(
         _sample_day(config, date_str, per_model=per_model)
         timings["sample"] = time.perf_counter() - _t
 
+    if archive and not debug_mode:
+        # Tar the day's raw snapshots and remove the originals (F11,
+        # review round-3). Default OFF: automated runs should enable it
+        # (self-archiving), development runs keep originals so --force
+        # re-runs do not need a full re-download.
+        from oss_loader.archive import archive_day as _archive_day
+
+        _t = time.perf_counter()
+        _archive_day(config, date_str)
+        timings["archive"] = time.perf_counter() - _t
+
     if not keep_raw:
         for obj in objects:
             local = raw_dir / obj.key.rsplit("/", 1)[-1]
             if local.exists():
                 local.unlink()
 
-    timings["total"] = sum(timings.values())
+    # Independent wall-clock total: sum() would double-count parse
+    # (F2, review round-3).
+    timings["total"] = time.perf_counter() - total_start
     return {
         "date": date_str,
         "objects": len(objects),
@@ -276,6 +322,8 @@ def sync_day(
         "parse_errors": parse_errors,
         "snapshots_parsed": parsed_total,
         "duplicates_dropped": duplicates_total,
+        "failed_chains_skipped": failed_chains,
+        "failed_chain_snapshots": failed_chain_snapshots,
         "sessions": session_count,
         "output": str(output_path),
         "status": "incomplete" if incomplete else "completed",
