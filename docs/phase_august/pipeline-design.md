@@ -93,7 +93,10 @@ TOS 对象流 ──下载并发──▶ 解析重建 ──▶ 会话累积(�
    - **status**：`oss-loader status [--date]`，各日期 raw/merged/samples/archive 状态。
    - **增量跳过**：`work/processed/<date>.marker` 记录已处理对象数，对象数不变（历史日期）跳过全量重解析，`--force` 重跑；当天数据增长时每次重跑全量解析（~5 分钟可接受）。
    - 吞吐调优评估：解析 ThreadPool 仅 1.3x（GIL 限制），收益不抵复杂度，未实施。
-   - **实测计时**（20260804 全量重跑，1527.4s = 25.5 分钟；F2 计时修复后的真实口径，2026-08-06）：list 313.6s（20.5%，本次跨地域链路慢） / parse 1025.8s（**67.2%，真实最大头**）/ merge_write 88.7s（5.8%）/ sample 91.2s / download 8.1s（全 skip）。**旧结论"merge_write 57.4% 为最大头"是计时 bug 的产物（parse 起点未重置，merge_write 实含 parse，total 重复计数），已废弃**。优化应优先 parse（按 user 组跨进程并行，见 review round-3 F4）。
+   - **实测计时**（20260804 全量重跑；F2 计时修复后的真实口径，2026-08-06）：
+     - 串行：1527.4s（25.5 分钟），parse 1025.8s（67.2%，真实最大头）/ merge_write 88.7s（5.8%）/ list 313.6s / sample 91.2s。**旧结论"merge_write 57.4% 为最大头"是计时 bug 的产物（parse 起点未重置），已废弃**。
+     - **F4 跨 user 并行（16 worker）后：403.5s（6.7 分钟，3.8x）**，list 81.0s / sample 97.8s，parse+merge 并行化（聚合口径 parse 785.4s 为各 worker 之和，墙钟 ≈ 1/16）。指标与串行完全一致（36,487 sessions）。
+   - 计时注意：并行版 timings 为各 worker 聚合值（之和），墙钟见 total。
 4. M4（后期）：manydata 交付路径 + rsync 同步服务
 
 ## M3：人工 review 抽样机制（2026-08-05 新增）

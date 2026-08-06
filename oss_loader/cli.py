@@ -256,6 +256,38 @@ def archive(ctx, date_str, keep):
         click.echo(f"  {key} = {value}")
 
 
+# ── probe ────────────────────────────────────────────────────────────
+
+
+@cli.command()
+@click.option("--date", "date_str", default=None, help="YYYYMMDD (default: today, UTC)")
+@click.option("--sample", "sample_size", default=500, show_default=True, help="Snapshots to sample")
+@click.pass_context
+def probe(ctx, date_str, sample_size):
+    """Scan raw snapshots: known scaffolds + unknown template heads.
+
+    The unknown heads are candidates for new scaffold names; classify them
+    (a human or an LLM, see .claude/skills/scaffold-probe), extend
+    SCAFFOLDS in oss_loader/scaffold.py, then re-run this to verify.
+    """
+    from oss_loader.scaffold import probe_scaffolds
+
+    cfg = _require_config(ctx)
+    date_str = date_str or _default_date()
+    raw_dir = cfg.download_dir / date_str
+    if not raw_dir.is_dir():
+        raise click.ClickException(f"no download dir: {raw_dir}")
+    click.echo(f"Probing {sample_size} snapshots from {raw_dir} ...")
+    result = probe_scaffolds(raw_dir, sample_size=sample_size)
+    click.echo(f"sampled {result['sampled']} snapshots; system-in-request_param gap: {result['system_gap']}")
+    click.echo("known scaffolds:")
+    for name, count in result["known"].items():
+        click.echo(f"  {name:<16} {count}")
+    click.echo("unknown template heads (first line):")
+    for head, count in result["unknown_templates"].items():
+        click.echo(f"  {count:>4}  {head}")
+
+
 # ── status ───────────────────────────────────────────────────────────
 
 

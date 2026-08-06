@@ -30,12 +30,19 @@
 
 ## 设计思路（供 M5 与 F12 实现参考）
 
-1. **F12 scaffold/domain**：scaffold 提取 = 脚手架名表（OpenClaw / opencode / pi / Trae / Claude Code / Codex / Copilot / ...）+ system prompt 头部匹配；匹配到 → scaffold 填真名、domain=`"Agent"`；未匹配 → scaffold 空串、domain 保持 `"general"`。query_source 无来源语义字段，填 `api_log`（数据来源名）或留空，待下游确认。
+1. **F12 scaffold/domain**：scaffold 提取 = 脚手架名表（`oss_loader/scaffold.py` 的 SCAFFOLDS）+ system prompt 头部（600 字符）匹配；匹配到 → scaffold 填真名、domain=`"Agent"`；未匹配 → scaffold 空串、domain 保持 `"general"`。**query_source 无来源语义字段，输出空串**（按用户决策"提取不到则留空"）。✅ 已实现（2026-08-06）。
 2. **M5 抽离规则**：不能按工具名删除；候选方案 A：按模板 section 标记切分（per-template 规则，识别工具描述区段并删除、保留行为约束区段），需验证抽离后行为约束完整；方案 B：system_prompt 整体保留 + 删除冗余（评估后定）。抽离收益：单日瘦身 ~1-1.5GB（GLM 估计）。
-3. **system_prompt 双来源**：`request_param.system` 作为 messages system 的 fallback 提取（修复候选，需先量化 merged 中空 system_prompt 比例）。
+3. **system_prompt 双来源**：`request_param.system` 作为 messages system 的 fallback 提取（修复候选）。**probe 实测 system gap 69/500（13.8%）**——messages 无 system 但 request_param.system 有的快照比例，值得修（修复后 system_prompt 覆盖率提升）。
+4. **脚手架名表是数据不是代码**：`oss-loader probe --date --sample` 输出已知分布 + 未知模板头部；LLM 辅助发现新名后更新 SCAFFOLDS（流程见 `.claude/skills/scaffold-probe` skill）。
+
+## probe 实测（2026-08-06，`oss-loader probe --date 20260804 --sample 500`）
+
+- 已知脚手架：Claude Code 61（含 17 个模板变体：agent 列表/skills 注入）/ OpenClaw 30 / pi 17 / opencode 13 / Trae 10 / Hermes Agent 10（新加入）/ Codex 7。
+- 未知模板头部 Top：无 system prompt 136 / "You are a helpful assistant that can interact with a computer." 70（通用助手模板，非脚手架）/ 医疗质控业务模板 24 / 其他 46+ 种。
+- **待确认候选**：`"This conversation is powered by u2"`（u2 平台模板，是否算 agent 脚手架未定——保守不加）；Hermes Agent 已加。
 
 ## 遗留探查项
 
-- merged 中 system_prompt 为空的记录比例（决定发现 2 是否值得修）
-- 脚手架名表覆盖率（未命中的 system prompt 模板形态）
-- 下游对 query_source 的取值预期（`api_log` vs 留空）
+- merged 中 system_prompt 为空的记录比例（决定发现 2 是否值得修；probe 已证 13.8% 快照存在 system 缺口）
+- 脚手架名表覆盖率随数据演进（skill scaffold-probe 负责持续更新）
+- 下游对 query_source 的取值预期（当前空串）

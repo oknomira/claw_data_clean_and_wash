@@ -1,0 +1,145 @@
+"""Scaffold detection from system prompts + probe tooling.
+
+Scaffold = the coding-agent framework that produced a session (OpenClaw,
+opencode, pi, Trae, Claude Code, ...). The raw snapshots have NO structured
+scaffold field (probe 2026-08-06, docs/phase_august/data_probe.md); the
+name must be detected from the system prompt's template head.
+
+The scaffold table is data, not code: `oss-loader probe` scans raw
+snapshots for known scaffolds and surfaces unknown template heads, so a
+human or an LLM-assisted agent (see .claude/skills/scaffold-probe) can
+extend SCAFFOLDS and re-verify.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import random
+from collections import Counter
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+# System prompt characters scanned for a scaffold match. Scaffold names
+# sit at the top of the template ("You are ... inside OpenClaw"); matching
+# the whole prompt would invite false positives from tool descriptions.
+HEAD_CHARS = 600
+
+# (scaffold name, head patterns) — first match wins, table order matters:
+# anchored template phrases before bare brand names. Short generic words
+# (e.g. "pi") must be anchored to their full phrase, never matched alone.
+# Variants of a template that drift from the brand name (e.g. Claude Code
+# skill/agent-list injections) belong to the same scaffold's patterns.
+SCAFFOLDS: list[tuple[str, tuple[str, ...]]] = [
+    ("OpenClaw", ("You are a personal assistant running inside OpenClaw",)),
+    ("opencode", ("You are opencode",)),
+    ("pi", ("operating inside pi",)),
+    ("Trae", ("in the Trae IDE",)),
+    ("Hermes Agent", ("You are Hermes Agent", "# Hermes Agent Persona")),
+    (
+        "Claude Code",
+        (
+            "Claude Code",
+            "Available agent types for the Agent tool",
+            "The following skills are available for use with the Skill tool",
+        ),
+    ),
+    ("Codex", ("Codex",)),
+    ("Copilot", ("Copilot",)),
+    ("Cursor", ("Cursor",)),
+]
+
+# How many distinct unknown template heads `probe` reports (the rest are
+# lumped into an "(other templates)" bucket).
+UNKNOWN_REPORT = 15
+
+
+def detect_scaffold(system_prompt: str) -> str:
+    """Match the system prompt's template head to a known scaffold name.
+
+    Returns "" when the prompt is empty or no scaffold is recognized
+    (domain then stays general; see to_unisound_record).
+    """
+    if not system_prompt:
+        return ""
+    head = system_prompt[:HEAD_CHARS]
+    for name, patterns in SCAFFOLDS:
+        for pattern in patterns:
+            if pattern in head:
+                return name
+    return ""
+
+
+def _system_text(request_param: dict) -> str:
+    """Extract the system prompt the same way parse_snapshot does."""
+    for msg in request_param.get("messages") or []:
+        if msg.get("role") in ("system", "developer"):
+            content = msg.get("content")
+            if isinstance(content, str):
+                return content
+            if isinstance(content, list):
+                parts = [
+                    p.get("text", "") for p in content
+                    if isinstance(p, dict) and p.get("type") == "text"
+                ]
+                return "".join(parts)
+    return ""
+
+
+def probe_scaffolds(raw_dir: Path, *, sample_size: int = 500, seed: int = 42) -> dict:
+    """Scan raw snapshots: known scaffold distribution + unknown templates.
+
+    Returns:
+      sampled          — snapshots examined
+      known            — {scaffold name: count}
+      unknown_templates — {first line of template head: count} (top N,
+                          then an "(other templates)" bucket)
+      system_gap        — snapshots whose system prompt lives only in
+                          request_param.system, not in messages (probe:
+                          parse_snapshot does not read that field yet)
+
+    Unknown template heads are the candidates a human/LLM classifies as
+    new scaffolds (extend SCAFFOLDS, then re-run this probe).
+    """
+    files = sorted(raw_dir.glob("*.json"))
+    if not files:
+        raise FileNotFoundError(f"no snapshots in {raw_dir}")
+    rng = random.Random(seed)
+    selected = rng.sample(files, min(sample_size, len(files)))
+
+    known: Counter = Counter()
+    unknown: Counter = Counter()
+    system_gap = 0
+    for path in selected:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            continue
+        rp = payload.get("request_param") or {}
+        messages = rp.get("messages") or []
+        has_msg_system = any(
+            m.get("role") in ("system", "developer") for m in messages
+        )
+        if not has_msg_system and rp.get("system"):
+            system_gap += 1
+        sys_text = _system_text(rp)
+        if not sys_text:
+            unknown["(no system prompt)"] += 1
+            continue
+        scaffold = detect_scaffold(sys_text)
+        if scaffold:
+            known[scaffold] += 1
+        else:
+            head_line = sys_text.splitlines()[0][:80] or sys_text[:80]
+            unknown[head_line] += 1
+
+    unknown_items = unknown.most_common(UNKNOWN_REPORT)
+    other_count = len(unknown) - len(unknown_items)
+    if other_count > 0:
+        unknown_items.append((f"(other {other_count} templates)", other_count))
+    return {
+        "sampled": len(selected),
+        "known": dict(known.most_common()),
+        "unknown_templates": dict(unknown_items),
+        "system_gap": system_gap,
+    }

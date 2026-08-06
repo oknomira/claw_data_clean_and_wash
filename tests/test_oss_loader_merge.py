@@ -454,3 +454,24 @@ class TestProtocolConsistency:
         ]
         rec = self._record(messages)
         assert rec["task_describe"] == "api_log"  # not api_log-en (query is Chinese)
+
+
+class TestScaffoldDomain:
+    """F12: scaffold detection gates the Agent domain label."""
+
+    def test_agent_domain_with_scaffold(self):
+        messages = [
+            {"role": "system", "content": "You are a personal assistant running inside OpenClaw. " * 3},
+            USER,
+        ]
+        snap = parse_snapshot("k", _chunk_snapshot("k", "u1", "t1", messages, output={"content": "hi"}))
+        rec = to_unisound_record(merge_session([snap]))
+        assert rec["domain"] == "Agent"
+        assert rec["scaffold"] == "OpenClaw"
+        assert rec["query_source"] == ""
+
+    def test_general_domain_without_scaffold(self):
+        snap = parse_snapshot("k", _chunk_snapshot("k", "u1", "t1", [SYS, USER], output={"content": "hi"}))
+        rec = to_unisound_record(merge_session([snap]))
+        assert rec["domain"] == "general"
+        assert rec["scaffold"] == ""

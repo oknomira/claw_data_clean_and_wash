@@ -1,16 +1,19 @@
 """sync: download a day's snapshots → rebuild → cluster-merge → daily JSONL.
 
-Streams per user: list objects (sorted by key, so user_id is contiguous),
-then for each user download → parse → cluster-merge → write → release
-memory. Only the current user's snapshots live in memory at once; output
-records are written incrementally (a full day of materialized records
-would not fit in memory).
+User groups are independent (cluster key = user_id), so they are processed
+in parallel: a process pool handles download → parse → cluster → merge →
+serialize per group, and the main process writes merged serially. Memory
+stays bounded per worker (two-pass parse + released messages; see
+SessionBuilder), and output records never accumulate in the main process
+beyond one group's worth (F4, review round-3: parse was 67.2% of wall time
+single-threaded).
 """
 from __future__ import annotations
 
 import json
 import logging
 import time
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -60,6 +63,123 @@ def _group_objects_by_user(objects: list[ObjectInfo]) -> list[tuple[str, list[Ob
     if current:
         groups.append((current_user, current))
     return groups
+
+
+def _process_user_group(args: dict) -> dict:
+    """One user group's full pipeline, in a worker process.
+
+    download (1 stream per worker, so total download concurrency = pool
+    size) → two-pass parse → cluster → merge → serialize. Returns the
+    serialized records (the main process writes them serially) plus
+    per-group stats and timings.
+    """
+    config = LoaderConfig(**args["config"])
+    client = TosClient(config)
+    raw_dir = Path(args["raw_dir"])
+    objects: list[ObjectInfo] = args["objects"]
+    user_id = args["user_id"]
+
+    timings: dict[str, float] = {}
+    _t = time.perf_counter()
+    stats = client.download(
+        objects,
+        raw_dir,
+        workers=1,
+        checkpoint_dir=config.work_dir / "download_checkpoints",
+    )
+    timings["download"] = time.perf_counter() - _t
+
+    # ── two-pass parse (memory-bounded, see sync_day notes) ──
+    meta: list[tuple[str, str]] = []
+    parse_errors = 0
+    for obj in objects:
+        key = obj.key
+        local = raw_dir / key.rsplit("/", 1)[-1]
+        if not local.exists():
+            logger.warning("sync_day: missing local file for %s", key)
+            parse_errors += 1
+            continue
+        try:
+            with open(local, encoding="utf-8") as fh:
+                payload = json.load(fh)
+        except (json.JSONDecodeError, OSError) as exc:
+            logger.warning("sync_day: parse error %s: %s", key, exc)
+            parse_errors += 1
+            continue
+        meta.append((key, str(payload.get("request_time") or "")))
+    meta.sort(key=lambda item: item[1])
+
+    _t = time.perf_counter()
+    builder = SessionBuilder()
+    for key, _ in meta:
+        local = raw_dir / key.rsplit("/", 1)[-1]
+        try:
+            with open(local, encoding="utf-8") as fh:
+                payload = json.load(fh)
+        except (json.JSONDecodeError, OSError) as exc:
+            logger.warning("sync_day: parse error %s: %s", key, exc)
+            parse_errors += 1
+            continue
+        builder.add(parse_snapshot(key, payload))
+    timings["parse"] = time.perf_counter() - _t
+
+    _t = time.perf_counter()
+    records: list[str] = []
+    session_count = 0
+    failed_chains = 0
+    failed_chain_snapshots = 0
+    for session in builder.sessions():
+        chain = list(session)
+        # merge_session merges over the ok snapshots (code==0); its
+        # 'latest' is the last ok snapshot. Re-read that one's context -
+        # full messages were released after clustering.
+        ok_chain = [s for s in chain if s.ok]
+        if not ok_chain:
+            # All snapshots failed (code!=0): failed calls are skipped for
+            # output rebuild (decision #10), so a chain with no successful
+            # call has no output to export. Skip it and record the scale
+            # (F13, review round-3).
+            failed_chains += 1
+            failed_chain_snapshots += len(chain)
+            logger.warning(
+                "sync_day: skipping all-failed session user=%s id=%s snapshots=%d",
+                chain[0].user_id if chain else "?",
+                chain[0].trace_id if chain else "?",
+                len(chain),
+            )
+            continue
+        latest = ok_chain[-1]
+        if latest.messages is None:
+            latest.messages = _reload_messages(raw_dir, latest.key)
+        merged = merge_session(chain)
+        record = to_unisound_record(merged)
+        if not record["dialog"]:
+            # Unisound requires dialog non-empty; skip degenerate sessions.
+            logger.warning(
+                "sync_day: skipping empty-dialog session user=%s id=%s",
+                merged.user_id,
+                merged.session_id,
+            )
+            continue
+        records.append(json.dumps(record, ensure_ascii=False) + "\n")
+        session_count += 1
+    timings["merge_write"] = time.perf_counter() - _t
+
+    return {
+        "user_id": user_id,
+        "records": records,
+        "downloaded": stats.succeeded,
+        "skipped": stats.skipped,
+        "failed_keys": stats.failed,
+        "parse_errors": parse_errors,
+        "snapshots_parsed": len(meta),
+        "duplicates": builder.duplicates,
+        "failed_chains": failed_chains,
+        "failed_chain_snapshots": failed_chain_snapshots,
+        "sessions": session_count,
+        "timings": timings,
+        "error": None,
+    }
 
 
 def sync_day(
@@ -141,6 +261,7 @@ def sync_day(
     duplicates_total = 0
     failed_chains = 0
     failed_chain_snapshots = 0
+    failed_groups = 0
 
     # Debug mode (max_keys) must never overwrite the production merged file
     # or the processed marker: it writes a .debug.jsonl and skips the marker.
@@ -159,111 +280,75 @@ def sync_day(
         if backup_path.exists():
             backup_path.unlink()
         output_path.rename(backup_path)
-    with open(output_path, "w", encoding="utf-8") as out_f:
-        for group_index, (user_id, keys) in enumerate(groups, start=1):
-            if group_index % 10 == 0:
-                # Periodic flush: an OOM kill must not lose an entire
-                # day's merged output to Python's block buffering.
-                out_f.flush()
-            if group_index % 20 == 0 or group_index == len(groups):
-                logger.info(
-                    "sync_day: progress user=%s %d/%d sessions=%d",
-                    user_id,
-                    group_index,
-                    len(groups),
-                    session_count,
-                )
-            # ── download this user's objects ──
-            _t = time.perf_counter()
-            stats = client.download(
-                keys,  # this user's objects only (per-user streaming)
-                raw_dir,
-                workers=workers,
-                checkpoint_dir=config.work_dir / "download_checkpoints",
+    # ── per-user processing: parallel across user groups ──
+    # Groups are independent (cluster key = user_id), so the CPU-heavy
+    # parse+merge runs in a process pool (F4, review round-3: parse was
+    # 67.2% of wall time, single-threaded before). Each worker streams its
+    # own downloads at 1 concurrent stream → total download concurrency =
+    # pool size. The main process writes merged serially and flushes
+    # periodically so an OOM kill cannot lose a whole day to block
+    # buffering; per-group records never accumulate (written on receipt).
+    def _absorb(result: dict) -> None:
+        """Write one group's records and aggregate its stats/timings."""
+        nonlocal downloaded_total, skipped_total, failed_total, parse_errors
+        nonlocal parsed_total, duplicates_total, failed_chains
+        nonlocal failed_chain_snapshots, session_count, failed_groups
+        if result.get("error"):
+            failed_groups += 1
+            logger.error(
+                "sync_day: user group %s failed: %s",
+                result.get("user_id", "?"),
+                result["error"],
             )
-            timings["download"] = timings.get("download", 0.0) + time.perf_counter() - _t
-            downloaded_total += stats.succeeded
-            skipped_total += stats.skipped
-            failed_total += len(stats.failed)
+            return
+        for line in result["records"]:
+            out_f.write(line)
+        downloaded_total += result["downloaded"]
+        skipped_total += result["skipped"]
+        failed_total += len(result["failed_keys"])
+        parse_errors += result["parse_errors"]
+        parsed_total += result["snapshots_parsed"]
+        duplicates_total += result["duplicates"]
+        failed_chains += result["failed_chains"]
+        failed_chain_snapshots += result["failed_chain_snapshots"]
+        session_count += result["sessions"]
+        for key, value in result["timings"].items():
+            timings[key] = timings.get(key, 0.0) + value
 
-            # ── parse + merge this user's snapshots ──
-            # Two passes bound memory: pass 1 reads only request_time for
-            # ordering (no snapshot objects kept); pass 2 parses and adds
-            # one snapshot at a time, releasing messages right after
-            # clustering (peak RSS is then bounded by chain tails, not by
-            # all of a big user's snapshots at once - ~47GB before).
-            _t = time.perf_counter()
-            meta: list[tuple[str, str]] = []
-            for obj in keys:  # this user's objects only (per-user streaming)
-                key = obj.key
-                local = raw_dir / key.rsplit("/", 1)[-1]
-                if not local.exists():
-                    logger.warning("sync_day: missing local file for %s", key)
-                    parse_errors += 1
-                    continue
-                try:
-                    with open(local, encoding="utf-8") as fh:
-                        payload = json.load(fh)
-                except (json.JSONDecodeError, OSError) as exc:
-                    logger.warning("sync_day: parse error %s: %s", key, exc)
-                    parse_errors += 1
-                    continue
-                meta.append((key, str(payload.get("request_time") or "")))
-            meta.sort(key=lambda item: item[1])
-
-            builder = SessionBuilder()
-            for key, _ in meta:
-                local = raw_dir / key.rsplit("/", 1)[-1]
-                try:
-                    with open(local, encoding="utf-8") as fh:
-                        payload = json.load(fh)
-                except (json.JSONDecodeError, OSError) as exc:
-                    logger.warning("sync_day: parse error %s: %s", key, exc)
-                    parse_errors += 1
-                    continue
-                builder.add(parse_snapshot(key, payload))
-            parsed_total += len(meta)
-            timings["parse"] = timings.get("parse", 0.0) + time.perf_counter() - _t
-            # Reset the stopwatch: merge_write must measure only the
-            # merge+write segment, not parse again (F2, review round-3).
-            _t = time.perf_counter()
-            duplicates_total += builder.duplicates
-            for session in builder.sessions():
-                chain = list(session)
-                # merge_session merges over the ok snapshots (code==0);
-                # its 'latest' is the last ok snapshot. Re-read that one's
-                # context - full messages were released after clustering.
-                ok_chain = [s for s in chain if s.ok]
-                if not ok_chain:
-                    # All snapshots failed (code!=0): failed calls are
-                    # skipped for output rebuild (decision #10), so a chain
-                    # with no successful call has no output to export.
-                    # Skip it and record the scale (F13, review round-3).
-                    failed_chains += 1
-                    failed_chain_snapshots += len(chain)
-                    logger.warning(
-                        "sync_day: skipping all-failed session user=%s id=%s snapshots=%d",
-                        chain[0].user_id if chain else "?",
-                        chain[0].trace_id if chain else "?",
-                        len(chain),
-                    )
-                    continue
-                latest = ok_chain[-1]
-                if latest.messages is None:
-                    latest.messages = _reload_messages(raw_dir, latest.key)
-                merged = merge_session(chain)
-                record = to_unisound_record(merged)
-                if not record["dialog"]:
-                    # Unisound requires dialog non-empty; skip degenerate sessions.
-                    logger.warning(
-                        "sync_day: skipping empty-dialog session user=%s id=%s",
-                        merged.user_id,
-                        merged.session_id,
-                    )
-                    continue
-                out_f.write(json.dumps(record, ensure_ascii=False) + "\n")
-                session_count += 1
-            timings["merge_write"] = timings.get("merge_write", 0.0) + time.perf_counter() - _t
+    with open(output_path, "w", encoding="utf-8") as out_f:
+        worker_args = [
+            {
+                "config": config.model_dump(mode="json"),
+                "raw_dir": str(raw_dir),
+                "user_id": user_id,
+                "objects": keys,
+            }
+            for user_id, keys in groups
+        ]
+        if len(worker_args) == 1:
+            # Single group: run inline, no pool overhead.
+            _absorb(_process_user_group(worker_args[0]))
+        else:
+            with ProcessPoolExecutor(max_workers=max(1, workers)) as pool:
+                futures = [pool.submit(_process_user_group, a) for a in worker_args]
+                for done, future in enumerate(as_completed(futures), start=1):
+                    try:
+                        result = future.result()
+                    except Exception as exc:  # noqa: BLE001 - a failed group must not kill the day
+                        logger.error("sync_day: user group crashed: %s", exc)
+                        result = {"error": f"{type(exc).__name__}: {exc}"}
+                    _absorb(result)
+                    if done % 10 == 0:
+                        # Periodic flush: an OOM kill must not lose an
+                        # entire day's output to block buffering.
+                        out_f.flush()
+                    if done % 20 == 0 or done == len(futures):
+                        logger.info(
+                            "sync_day: progress %d/%d groups sessions=%d",
+                            done,
+                            len(futures),
+                            session_count,
+                        )
         out_f.flush()
 
     logger.info("sync_day: wrote %s records to %s", session_count, output_path)
@@ -276,7 +361,7 @@ def sync_day(
     # 2026-08-06: 3 sHHT objects re-downloaded byte-identical and still
     # fail JSON parsing), so strict incompleteness would deadlock the day
     # in a permanent --force loop.
-    incomplete = failed_total > 0 or parse_errors > max_parse_errors
+    incomplete = failed_total > 0 or parse_errors > max_parse_errors or failed_groups > 0
     if not debug_mode and not incomplete:
         marker_path.write_text(str(len(objects)), encoding="utf-8")
     elif parse_errors > 0:
@@ -324,6 +409,7 @@ def sync_day(
         "duplicates_dropped": duplicates_total,
         "failed_chains_skipped": failed_chains,
         "failed_chain_snapshots": failed_chain_snapshots,
+        "failed_groups": failed_groups,
         "sessions": session_count,
         "output": str(output_path),
         "status": "incomplete" if incomplete else "completed",

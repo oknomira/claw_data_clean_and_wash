@@ -31,7 +31,7 @@
 ### P1 — 健壮性
 - [x] **F3** JSON 容错：三处解析失败保留 raw 到兜底键 + logger.warning + 容错测试 ✅
 - [x] **F13-全失败链**：跳过输出 + 统计记录（跳过的 session/快照数进 summary），不再兜底合并 ✅ 实测 745 链/754 快照
-- [ ] **F4** 跨 user 并行：F2 重测后确认——parse 真实占比 67.2% 为最大头，**建议实施**（待用户确认）
+- [x] **F4** 跨 user 并行：用户确认后实施——ProcessPool 按 user 组（每 worker 下载并发 1，总并发=池大小），主进程串行写 merged；**全量验证 403.5s vs 串行 1527.4s（3.8x），指标与串行完全一致** ✅
 
 ### P2 — 代码质量 + 已决事项
 - [x] **F7** 删死代码（_align_message / _find_by_position）✅
@@ -40,7 +40,7 @@
 - [x] **F10** 分组前显式排序 ✅
 - [x] **F13 部分**：合并重复循环/注释；增量跳过回填 merged 行数；Snapshot.messages 标注 `list | None` ✅
 - [x] **F11** sync 加 `--archive` 开关（默认关）+ 文档注明"自动化运行期启用、开发期关闭" ✅
-- [ ] **F12 占位**：query_source/scaffold 先输出空串；ext 保留；domain 保持 general（随探查回填）——探查已发现可提取方案，实现待安排
+- [x] **F12**：query_source 空串；scaffold 从 system prompt 头部检测（SCAFFOLDS 名表，`oss_loader/scaffold.py`）；domain 有 scaffold → `"Agent"` 否则 general ✅ 全量 domain=Agent 分布见重建统计；`oss-loader probe` 命令 + scaffold-probe skill 留口（LLM 辅助发现新名）
 
 ### P2.5 — 数据探查（产出 data_probe.md，不写产品代码）
 - [x] 探查 1（F12 前置）：scaffold/query_source 可提取性（顶层字段 / request_param / system prompt 脚手架标识）✅ 见 data_probe.md
@@ -66,6 +66,9 @@
 | 2026-08-06 | P0/P1/P2 全部代码修复完成（51 测试通过，含 5 新增） | ✅ |
 | 2026-08-06 | P2.5 探查完成 → data_probe.md | ✅ |
 | 2026-08-06 | 全量重建 20260804 + 计时订正（parse 67.2% 为真实瓶颈） | ✅ |
+| 2026-08-06 | 用户确认 F4 实施 + F12 按探查实施 + scaffold-probe skill 留口 | ✅ |
+| 2026-08-06 | F4 并行实施（3.8x）+ F12 scaffold/domain 实施 + skill + probe 命令 | ✅ |
+| 2026-08-06 | F4+F12 全量重建验证（403.5s，指标与串行一致） | ✅ |
 
 ## 验证基准与修复后结果（20260804 全量）
 
