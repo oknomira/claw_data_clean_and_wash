@@ -64,7 +64,15 @@ TOS 对象流 ──下载并发──▶ 解析重建 ──▶ 会话累积(�
 **2026-08-05 review 修复后全量验证**（glm 抽样原 0.4% 是 SSE 格式未解析所致，已修）：
 - **Anthropic-SSE 第三种响应格式**（占 glm 快照 32%，Claude Code 类会话）：thinking_delta → thought、input_json_delta → tool_calls、text_delta → answer；消息 content 块（tool_use/thinking）同样提取。
 - 修复后全量：thought 轮 60,214 → **489,774**（8 倍）；tool_calls 轮 ~0 → **232 万**；model 覆盖 2.4% → **89.6%**（每轮挂源快照 model）；有 tools 的会话 74.5%（direct 格式 input_schema → parameters）；真垃圾空 turn（无 User/Tool/answer/tool_calls）仅 185（其余 77.5 万"空轮"均为有 tool_calls 的纯工具轮）；会话数 34,683 → 35,513（聚类严格包含修正误合并）。
-- 失败保护：下载/解析失败不写 processed marker + CLI 非零退出；下载字节数校验后才写完成标记。
+- 失败保护：下载/解析失败不写 processed marker + CLI 非零退出；下载字节数校验后才写完成标记；源端损坏文件容忍（--max-parse-errors 默认 5，避免永久 --force 卡死）。
+
+**2026-08-06 独立严格复审（round-2）修复与验证**：
+- **第四种响应格式**：Anthropic 非流式 `{"type":"message"}` 完整 dict（1,456 个 glm 快照，692 条链恢复，670 条原本整丢）。
+- **M1 性能回归**：per-user download 误传全量 objects（2,050 万次冗余 skip 检查，24 分钟/轮）→ 改传 keys，download 1,452s → 7.7s，总时长 61 → 38 分钟。
+- **tool 结果双锚轮**（用户决策 2026-08-06）：`_extract_text` 提取 Anthropic tool_result 块（User 空文本 88.6% → 0.1%）；tool 结果后 user 插话时轮结构扩展为 User+Tool+Assistant 并存（Tool 结果轮 0 → 105,998，双锚轮 2,403）。
+- **thought-only 链保留**：finish_reason=length 的纯推理轮（3-5KB reasoning/条，932 条链）不再被 empty-dialog 丢弃。
+- 全量验证（20260804）：37,122 会话（+1,602 恢复）、thought 491,391、tool_calls 232 万、model 100%、垃圾空轮 0、status=completed。
+- 已知遗留：M5（system_prompt 工具描述抽离，决策 #8 未实现——重复存储非丢失）、M6（request_time 并列排序稳定性）、9 项 MINOR。
 
 ## 吞吐与资源
 
