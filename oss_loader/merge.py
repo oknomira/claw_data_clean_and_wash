@@ -683,7 +683,12 @@ def _align_output(messages: list[dict[str, Any]], snap: Snapshot) -> int | None:
             m = messages[i]
             if m.get("role") != "assistant":
                 continue
-            m_ids = sorted(tc.get("id") for tc in (m.get("tool_calls") or []) if tc.get("id"))
+            # Anthropic messages carry tool_use in content blocks, not the
+            # OpenAI tool_calls field; without this, pure tool turns never
+            # align and fall back to loop-1 attribution (review
+            # reasoning_effort_fix, 2026-08-07).
+            tool_calls = m.get("tool_calls") or _extract_tool_calls_from_content(m.get("content"))
+            m_ids = sorted(tc.get("id") for tc in tool_calls if tc.get("id"))
             if m_ids and m_ids == ids:
                 return i
     return None

@@ -572,3 +572,38 @@ class TestReasoningEffort:
                                                    output={"content": "a"}))
         rec = to_unisound_record(merge_session([snap]))
         assert rec["Chosen"] == "u2@default"
+
+
+class TestAnthropicToolTurnAlignment:
+    """_align_output must align Anthropic pure tool turns (tool_use in
+    content blocks) so effort/thought/model attribute to the producing
+    snapshot (review reasoning_effort_fix, 2026-08-07)."""
+
+    def test_pure_tool_turn_effort_from_producer(self):
+        # snap1 (effort=high) produces a pure tool_use turn
+        p1 = _chunk_snapshot("s1", "u1", "t1", [SYS, USER], output={"content": ""})
+        p1["request_param"]["output_config"] = {"effort": "high"}
+        p1["respose_content"] = {
+            "type": "message",
+            "content": [{"type": "tool_use", "id": "toolu_abc", "name": "Read",
+                         "input": {"path": "/a"}}],
+            "stop_reason": "tool_use",
+        }
+        # snap2 (effort=max) backfills the tool_use message and answers
+        p2 = _chunk_snapshot(
+            "s2", "u1", "t1",
+            [SYS, USER,
+             {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_abc",
+                                                "name": "Read", "input": {"path": "/a"}}]}],
+            output={"content": "answer"},
+        )
+        p2["request_param"]["output_config"] = {"effort": "max"}
+        merged = merge_session([parse_snapshot("s1", p1), parse_snapshot("s2", p2)])
+        rec = to_unisound_record(merged)
+        turn0 = rec["dialog"][0]["Assistant"]
+        # the tool_use turn was produced by snap1 → effort=high, not max
+        assert turn0["reasoning_effort"] == "high"
+        assert turn0["model"] == "u2"
+        assert turn0["tool_calls"][0]["function"]["name"] == "Read"
+        # the final turn keeps snap2's effort
+        assert rec["dialog"][-1]["Assistant"]["reasoning_effort"] == "max"

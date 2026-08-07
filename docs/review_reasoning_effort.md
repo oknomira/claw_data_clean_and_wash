@@ -2,6 +2,8 @@
 
 复审对象：oss_loader 对 `reasoning_effort` 字段的提取实现、生效情况与效果。
 
+> **后续**：核心问题已在 `1b8a17f` 修复（提取生效，覆盖率 0%→81%），核验见 [`review_reasoning_effort_fix.md`](./review_reasoning_effort_fix.md)（2026-08-07）。遗留一项精度隐患（纯工具轮归属走 loop-1 回退），P2。
+
 ## 结论（先说）
 
 **未实现提取，输出全空，而源数据实际携带该信号——决策 #17 的前提（"源数据无该字段"）是错的。**
