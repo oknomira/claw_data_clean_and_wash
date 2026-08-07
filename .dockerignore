@@ -1,14 +1,15 @@
-__pycache__/
-*.py[cod]
-*.egg-info/
-.eggs/
-dist/
+# keep the build context small: runtime data and dev artifacts
 .venv/
 .git/
-.pytest_cache/
-.mypy_cache/
-*.duckdb
-*.duckdb.wal
 data/
+download/
+merged/
+samples/
+archive/
+work/
 tests/
 docs/
+*.duckdb
+__pycache__/
+*.pyc
+.pytest_cache/

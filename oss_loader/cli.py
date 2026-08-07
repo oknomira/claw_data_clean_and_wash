@@ -288,6 +288,45 @@ def probe(ctx, date_str, sample_size):
         click.echo(f"  {count:>4}  {head}")
 
 
+# ── daemon ───────────────────────────────────────────────────────────
+
+
+@cli.command()
+@click.option("--download-interval-min", type=int, default=30, show_default=True,
+              help="Download polling interval (minutes)")
+@click.option("--merge-full-time", default="01:30", show_default=True,
+              help="Daily full merge time (Beijing HH:MM, yesterday's data + archive)")
+@click.option("--merge-half", is_flag=True, help="Enable the half-day merge (today, no archive)")
+@click.option("--merge-half-time", default="13:30", show_default=True, help="Half-day merge time (Beijing)")
+@click.pass_context
+def daemon(ctx, download_interval_min, merge_full_time, merge_half, merge_half_time):
+    """Run the resident pipeline scheduler (download/merge/sync).
+
+    Runs forever; each task is guarded by a TaskLock (work/task_lock/) —
+    a tick that finds its task running skips (no duplicate downloads).
+    Env overrides: OSS_DOWNLOAD_INTERVAL_MIN, OSS_MERGE_FULL_TIME,
+    OSS_MERGE_HALF, OSS_MERGE_HALF_TIME, OSS_RSYNC_TARGET,
+    OSS_RSYNC_BWLIMIT_DAY/NIGHT (KB/s), OSS_RSYNC_INCLUDE_ARCHIVE.
+    """
+    from oss_loader.daemon import PipelineDaemon
+
+    cfg = _require_config(ctx)
+    import os
+
+    daemon = PipelineDaemon(
+        cfg,
+        download_interval_min=download_interval_min,
+        merge_full_time=merge_full_time,
+        merge_half=merge_half or os.getenv("OSS_MERGE_HALF", "0") in ("1", "true", "yes"),
+        merge_half_time=merge_half_time,
+        rsync_target=os.getenv("OSS_RSYNC_TARGET", ""),
+        rsync_bwlimit_day=int(os.getenv("OSS_RSYNC_BWLIMIT_DAY", "3125")),
+        rsync_bwlimit_night=int(os.getenv("OSS_RSYNC_BWLIMIT_NIGHT", "12800")),
+        rsync_include_archive=os.getenv("OSS_RSYNC_INCLUDE_ARCHIVE", "0") in ("1", "true", "yes"),
+    )
+    daemon.run()
+
+
 # ── status ───────────────────────────────────────────────────────────
 
 

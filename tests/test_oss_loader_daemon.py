@@ -1,0 +1,127 @@
+"""Unit tests for oss_loader.daemon (scheduler decision logic)."""
+
+from datetime import datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from oss_loader.config import LoaderConfig
+from oss_loader.daemon import PipelineDaemon, _next_hhmm
+
+BJ = ZoneInfo("Asia/Shanghai")
+
+
+def _daemon(tmp_path: Path, **kwargs) -> PipelineDaemon:
+    config = LoaderConfig(work_dir=tmp_path / "work")
+    return PipelineDaemon(config, **kwargs)
+
+
+def _bj(y: int, m: int, d: int, hh: int, mm: int) -> datetime:
+    return datetime(y, m, d, hh, mm, tzinfo=BJ)
+
+
+class TestNextHhmm:
+    def test_later_today(self):
+        now = _bj(2026, 8, 7, 10, 0)
+        assert _next_hhmm(now, "13:30") == _bj(2026, 8, 7, 13, 30)
+
+    def test_past_today_rolls_to_tomorrow(self):
+        now = _bj(2026, 8, 7, 10, 0)
+        assert _next_hhmm(now, "01:30") == _bj(2026, 8, 8, 1, 30)
+
+
+class TestIsDue:
+    def test_first_time_after_time_due(self, tmp_path):
+        d = _daemon(tmp_path)
+        assert d._is_due(_bj(2026, 8, 7, 2, 0), "01:30", None)
+
+    def test_not_due_before_time(self, tmp_path):
+        d = _daemon(tmp_path)
+        assert not d._is_due(_bj(2026, 8, 7, 10, 0), "13:30", None)
+
+    def test_already_run_recently_not_due(self, tmp_path):
+        d = _daemon(tmp_path)
+        now = _bj(2026, 8, 7, 2, 0)
+        last = now - timedelta(hours=1)
+        assert not d._is_due(now, "01:30", last)
+
+    def test_run_yesterday_is_due_again(self, tmp_path):
+        d = _daemon(tmp_path)
+        now = _bj(2026, 8, 7, 2, 0)
+        last = now - timedelta(hours=25)
+        assert d._is_due(now, "01:30", last)
+
+
+class TestTick:
+    def test_download_runs_and_updates_last(self, tmp_path, monkeypatch):
+        d = _daemon(tmp_path, download_interval_min=30)
+        calls = []
+
+        def fake_download():
+            calls.append("download")
+
+        monkeypatch.setattr(d, "_run_download", fake_download)
+        d._tick(_bj(2026, 8, 7, 10, 0))
+        assert calls == ["download"]
+        assert d._last_download == _bj(2026, 8, 7, 10, 0)
+
+    def test_download_skipped_within_interval(self, tmp_path, monkeypatch):
+        d = _daemon(tmp_path, download_interval_min=30)
+        calls = []
+        monkeypatch.setattr(d, "_run_download", lambda: calls.append("download"))
+        d._last_download = _bj(2026, 8, 7, 10, 10)
+        d._tick(_bj(2026, 8, 7, 10, 20))
+        assert calls == []
+
+    def test_merge_full_at_0130(self, tmp_path, monkeypatch):
+        d = _daemon(tmp_path)
+        merges = []
+        monkeypatch.setattr(
+            d, "_run_merge",
+            lambda date_str, archive: merges.append((date_str, archive)),
+        )
+        # 08-07 02:00 Beijing → full merge of 08-06 with archive
+        d._tick(_bj(2026, 8, 7, 2, 0))
+        assert merges == [("20260806", True)]
+        assert d._last_merge_full == _bj(2026, 8, 7, 2, 0)
+
+    def test_merge_half_disabled_by_default(self, tmp_path, monkeypatch):
+        d = _daemon(tmp_path)
+        merges = []
+        monkeypatch.setattr(
+            d, "_run_merge",
+            lambda date_str, archive: merges.append((date_str, archive)),
+        )
+        # fresh daemon started after 01:30 → catches up the FULL merge of
+        # yesterday (late-start semantics); half merge never runs
+        d._tick(_bj(2026, 8, 7, 14, 0))
+        assert merges == [("20260806", True)]
+
+    def test_merge_full_not_rerun_same_day(self, tmp_path, monkeypatch):
+        d = _daemon(tmp_path)
+        merges = []
+        monkeypatch.setattr(d, "_run_merge", lambda date_str, archive: merges.append(date_str))
+        d._last_merge_full = _bj(2026, 8, 7, 2, 0)  # already ran this morning
+        d._tick(_bj(2026, 8, 7, 14, 0))
+        assert merges == []
+
+    def test_merge_half_enabled(self, tmp_path, monkeypatch):
+        d = _daemon(tmp_path, merge_half=True)
+        merges = []
+        monkeypatch.setattr(
+            d, "_run_merge",
+            lambda date_str, archive: merges.append((date_str, archive)),
+        )
+        d._tick(_bj(2026, 8, 7, 14, 0))
+        assert ("20260807", False) in merges  # today, no archive
+
+    def test_sync_after_merge(self, tmp_path, monkeypatch):
+        d = _daemon(tmp_path, rsync_target="user@host:/data")
+        syncs = []
+
+        def fake_merge(date_str, archive):
+            d._last_sync_ok = True
+
+        monkeypatch.setattr(d, "_run_merge", fake_merge)
+        monkeypatch.setattr(d, "_run_sync", lambda: syncs.append(1))
+        d._tick(_bj(2026, 8, 7, 2, 0))
+        assert syncs == [1]

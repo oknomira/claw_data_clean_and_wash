@@ -72,7 +72,7 @@ OSS (TOS) ──高频增量──▶ downloader（每天 N 次，流量分摊�
 
 ### 6.1 正式部署形态：镜像化 + 容器编排（2026-08-07 用户决策方向）
 
-**镜像**：`oss-pipeline`——基础镜像（python:3.13-slim）+ 依赖（tos SDK 等）+ `oss_loader/` 包 + 镜像内 supervisord 配置。**ENTRYPOINT = supervisord -n -c /etc/oss/supervisord.conf**（前台运行，PID 1 语义正确，孤儿进程回收）。
+**镜像**：`oss-pipeline`——基础镜像（python:3.13-slim）+ 依赖（tos SDK 等）+ `oss_loader/` 包 + 镜像内 supervisord 配置。**ENTRYPOINT = supervisord -n -c /etc/oss/supervisord.conf**（前台运行，PID 1 语义正确，孤儿进程回收）。**✅ 已实施并构建验证（2026-08-07，oss-pipeline:latest 162MB）**：`deploy/Dockerfile`（apt/pip 均走火山内网源）+ `deploy/supervisord.conf` + `scripts/build_image.sh`；冒烟验证 ENTRYPOINT 拉起 daemon、oss-loader 命令可用。
 
 **镜像内 supervisord.conf 管理全部服务进程**（与宿主机/平台完全解耦）：
 
@@ -129,8 +129,9 @@ stdout_logfile=/dev/stdout   # 容器日志走 stdout（k8s 日志采集）
 
 - [ ] **目标集群到位**（机器/网络路径/账号）
 - [ ] **出口带宽实测**：rsync 1GB 测试文件往返测速（入口/出口），记录真实数字 → 定交付范围（a/b）+ 限速参数
-- [ ] **实施 oss-pipeline-daemon**：调度 daemon + 自有 supervisord 配置（§6 本地过渡形态）
-- [ ] **实施镜像化**：Dockerfile（python:3.13-slim + 依赖 + oss_loader + supervisord 配置，ENTRYPOINT=supervisord）+ k8s 编排（Deployment 常驻 / CronJob 定时，§6.1）——待部署环境确认
+- [x] **实施 oss-pipeline-daemon**：调度 daemon + TaskLock 互斥（§6 本地过渡形态，已实现 `oss_loader/daemon.py` + `lock.py`，11 测试）
+- [x] **实施镜像化**：Dockerfile + supervisord + build 脚本（§6.1）——镜像构建验证通过（2026-08-07）
+- [ ] k8s 编排清单（Deployment/CronJob + PV + Secret）——待部署环境确认
 - [ ] 下载器避让参数（高峰时段限流/暂停）——待带宽画像确认
 - [ ] 历史 9 天回填计划（07-30~08-07，131GB ≈ 36h 下载）——建议回填时下载器全量跑 + 合并逐日
 - [ ] 磁盘保留策略（archive 本地留存窗口、merged .bak 轮转）
