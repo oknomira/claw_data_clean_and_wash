@@ -321,7 +321,7 @@ class TestMergeSession:
         merged = merge_session([snap])
         record = to_unisound_record(merged)
         last_turn = record["dialog"][-1]
-        tc = last_turn["Assistant"]["tool_calls"][0]
+        tc = last_turn[record["Chosen"]]["tool_calls"][0]
         assert tc["function"]["name"] == "read"
         assert tc["function"]["arguments"] == {"path": "/a/b.md"}
 
@@ -342,8 +342,8 @@ class TestToUnisoundRecord:
         assert record["data_source"] == "maas_service"
         assert record["Chosen"] == "u2@default"
         assert record["Rejected"] == "u2@default"
-        assert record["dialog"][-1]["Assistant"]["model"] == "u2"
-        assert record["dialog"][-1]["Assistant"]["reasoning_effort"] == ""
+        assert record["dialog"][-1][record["Chosen"]]["model"] == "u2"
+        assert record["dialog"][-1][record["Chosen"]]["reasoning_effort"] == ""
 
     def test_english_query_suffix(self):
         zh = {"role": "user", "content": "你好，今天天气怎么样？"}
@@ -424,7 +424,7 @@ class TestProtocolConsistency:
         assert a[1]["Tool"] == ["file content"]
         # tool_calls normalized to arguments-as-object in both protocols
         assert a[0]["Assistant"]["tool_calls"][0]["function"]["arguments"] == {"path": "/a/b.md"}
-        assert a[1]["Assistant"]["answer"] == "I read it"
+        assert a[1]["u2@default"]["answer"] == "I read it"
 
     def test_mixed_message_dual_anchor(self):
         """user text + tool_result in one Anthropic message → dual-anchor turn."""
@@ -560,7 +560,7 @@ class TestReasoningEffort:
         dialogs = rec["dialog"]
         # turn 0 (a1) came from snap1 → effort=high; turn 1 (a2) from snap2 → max
         assert dialogs[0]["Assistant"]["reasoning_effort"] == "high"
-        assert dialogs[1]["Assistant"]["reasoning_effort"] == "max"
+        assert dialogs[1][rec["Chosen"]]["reasoning_effort"] == "max"
 
     def test_chosen_suffix_from_last_turn(self):
         rec = to_unisound_record(self._two_snapshot_chain())
@@ -606,4 +606,37 @@ class TestAnthropicToolTurnAlignment:
         assert turn0["model"] == "u2"
         assert turn0["tool_calls"][0]["function"]["name"] == "Read"
         # the final turn keeps snap2's effort
-        assert rec["dialog"][-1]["Assistant"]["reasoning_effort"] == "max"
+        assert rec["dialog"][-1][rec["Chosen"]]["reasoning_effort"] == "max"
+
+
+class TestLastTurnKeyMatchesChosen:
+    """Spec :20/:26/:41-42: the Chosen value must appear as the key of
+    the last dialog turn's assistant."""
+
+    def test_last_turn_key_is_chosen(self):
+        snap = parse_snapshot("k", _chunk_snapshot("k", "u1", "t1", [SYS, USER],
+                                                   output={"content": "a"}))
+        rec = to_unisound_record(merge_session([snap]))
+        assert rec["Chosen"] == "u2@default"
+        last = rec["dialog"][-1]
+        assert "Assistant" not in last
+        assert last["u2@default"]["answer"] == "a"
+        # earlier turns keep the Assistant key
+        assert len(rec["dialog"]) == 1  # single turn here
+
+    def test_multi_turn_only_last_renamed(self):
+        p1 = _chunk_snapshot("s1", "u1", "t1", [SYS, USER], output={"content": "a1"})
+        p1["request_param"]["output_config"] = {"effort": "high"}
+        p2 = _chunk_snapshot(
+            "s2", "u1", "t1",
+            [SYS, USER, {"role": "assistant", "content": "a1"},
+             {"role": "user", "content": "再问"}],
+            output={"content": "a2"},
+        )
+        p2["request_param"]["output_config"] = {"effort": "max"}
+        rec = to_unisound_record(merge_session([parse_snapshot("s1", p1), parse_snapshot("s2", p2)]))
+        assert rec["Chosen"] == "u2@max"
+        assert rec["dialog"][0]["Assistant"]["answer"] == "a1"  # earlier turn: Assistant
+        last = rec["dialog"][-1]
+        assert "Assistant" not in last
+        assert last["u2@max"]["answer"] == "a2"

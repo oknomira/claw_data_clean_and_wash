@@ -760,6 +760,11 @@ def to_unisound_record(session: MergedSession) -> dict[str, Any]:
     final_model = last_assistant.get("model") or session.final_model or "Assistant"
     final_effort = last_assistant.get("reasoning_effort") or ""
     chosen = f"{final_model}@{final_effort}" if final_effort else f"{final_model}@default"
+    # The LAST turn's assistant key must equal the Chosen value (spec
+    # :20/:26/:41-42 — "Chosen 的值必须在 dialog[-1] 中出现"); earlier
+    # turns keep the "Assistant" key.
+    if dialog and "Assistant" in dialog[-1]:
+        dialog[-1][chosen] = dialog[-1].pop("Assistant")
     return {
         "id": session.session_id,
         "domain": domain,
