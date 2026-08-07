@@ -67,12 +67,39 @@ OSS (TOS) ──高频增量──▶ downloader（每天 N 次，流量分摊�
 | systemd timer/service | ❌ 环境无 systemd | 若未来部署到有 systemd 的宿主机可用（等价设计） |
 | cron | ❌ 无二进制；容器内安装重启丢失 | 不可靠 |
 | 平台 supervisord 加 program | ⚠️ 需改平台配置 + 重启 supervisor（会重启 136 天 uptime 的平台服务） | 风险高，不采用 |
-| **k8s CronJob** | ⏳ 正式集群部署时首选 | 需 k8s 管理权限（当前开发 pod 无） |
-| **自研常驻 daemon + 自有 supervisor 实例** | ✅ **当前采用** | 见下 |
+| **镜像化 + 容器编排** | ✅ **正式部署首选（2026-08-07 用户思路）** | 镜像内封装 supervisord，ENTRYPOINT=服务启动；k8s Deployment/CronJob 调度（见 §6.1） |
+| **自研常驻 daemon + 自有 supervisor 实例** | ⏳ 当前开发环境过渡 | 镜像化前的本地运行形态（见下） |
 
-### 推荐：`oss-pipeline-daemon`（自研常驻调度进程）
+### 6.1 正式部署形态：镜像化 + 容器编排（2026-08-07 用户决策方向）
 
-**结构**：调度 daemon（Python 3.13，asyncio/循环）由**自有 supervisor 实例**守护（独立配置/socket，不碰平台）。
+**镜像**：`oss-pipeline`——基础镜像（python:3.13-slim）+ 依赖（tos SDK 等）+ `oss_loader/` 包 + 镜像内 supervisord 配置。**ENTRYPOINT = supervisord -n -c /etc/oss/supervisord.conf**（前台运行，PID 1 语义正确，孤儿进程回收）。
+
+**镜像内 supervisord.conf 管理全部服务进程**（与宿主机/平台完全解耦）：
+
+```ini
+[supervisord]
+nodaemon=true
+
+[program:daemon]          # 常驻调度（下载轮询 30-60min + 每日合并 + rsync 触发）
+command=oss-pipeline-daemon
+autorestart=true
+stdout_logfile=/dev/stdout   # 容器日志走 stdout（k8s 日志采集）
+```
+
+**两种部署形态**（镜像同一份，编排不同）：
+
+| 形态 | 编排 | 说明 |
+|---|---|---|
+| **常驻 daemon** | k8s Deployment（replicas=1, restartPolicy=Always）+ PV | 镜像内 supervisord 守护 daemon；容器重启由 k8s 兜底（解决"supervisor 挂掉无人拉"的局限） |
+| **定时任务** | k8s CronJob（每 30min 下载 / 每日 01:30 合并 / 合并后同步） | 单次任务容器（ENTRYPOINT 直接执行 `oss-loader ...`，任务进程即容器进程，无需 supervisord）；CronJob 提供调度 + 失败重试（backoffLimit） |
+
+**数据与配置**：download/merged/archive/work 挂载持久卷（PV）；AK/SK 走 k8s Secret（env 注入，`TOS_AK`/`TOS_SK` 已支持）；限速参数经 env 传入。
+
+**镜像化收益**：守护语义自包含（不依赖平台 supervisor/宿主机 systemd）；环境一致（开发/测试/生产同镜像）；k8s 原生调度/重启/监控。
+
+### 本地过渡形态：`oss-pipeline-daemon`（自研常驻调度进程）
+
+**结构**：调度 daemon（Python 3.13，asyncio/循环）由**自有 supervisor 实例**守护（独立配置/socket，不碰平台）——镜像化前的本地运行形态。
 
 ```
 自有 supervisord（守护 daemon，autorestart=true）
@@ -102,12 +129,13 @@ OSS (TOS) ──高频增量──▶ downloader（每天 N 次，流量分摊�
 
 - [ ] **目标集群到位**（机器/网络路径/账号）
 - [ ] **出口带宽实测**：rsync 1GB 测试文件往返测速（入口/出口），记录真实数字 → 定交付范围（a/b）+ 限速参数
-- [ ] **实施 oss-pipeline-daemon**：调度 daemon + 自有 supervisord 配置（§6 方案）
+- [ ] **实施 oss-pipeline-daemon**：调度 daemon + 自有 supervisord 配置（§6 本地过渡形态）
+- [ ] **实施镜像化**：Dockerfile（python:3.13-slim + 依赖 + oss_loader + supervisord 配置，ENTRYPOINT=supervisord）+ k8s 编排（Deployment 常驻 / CronJob 定时，§6.1）——待部署环境确认
 - [ ] 下载器避让参数（高峰时段限流/暂停）——待带宽画像确认
 - [ ] 历史 9 天回填计划（07-30~08-07，131GB ≈ 36h 下载）——建议回填时下载器全量跑 + 合并逐日
 - [ ] 磁盘保留策略（archive 本地留存窗口、merged .bak 轮转）
 - [ ] 半程预览（13:30）是否启用——待下游延迟需求确认
-- [ ] 正式部署形态：k8s CronJob vs 宿主机 systemd（视最终环境定）
+- [ ] 正式部署环境确认（镜像仓库/集群/存储类）
 
 ## 8. 相关文档
 
