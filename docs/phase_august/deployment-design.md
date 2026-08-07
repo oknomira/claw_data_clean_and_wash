@@ -56,26 +56,58 @@ OSS (TOS) ──高频增量──▶ downloader（每天 N 次，流量分摊�
 - **限速**：rsync `--bwlimit` 分时段（白天低/夜间高），参数待实测后定。
 - **时点**：合并完成后触发（服务链），或独立 timer。
 
-## 6. systemd 守护
+## 6. 自动化与守护方案（2026-08-07 环境核实）
 
-| 单元 | 调度 | 说明 |
+**环境事实**（实测）：本机是 k8s pod 容器；PID 1 = 平台托管的 supervisord 4.2.2（`/mlplatform/supervisord/supervisord.conf`，5 个平台程序，uptime 136 天）；**无 systemd、无 cron 二进制、无 include 段**（不能加 program）；`supervisorctl` 可用但只读平台程序。
+
+### 方案对比
+
+| 方案 | 可行性 | 说明 |
 |---|---|---|
-| `oss-download.timer/.service` | `OnCalendar=*-*-* *:00/30`（或 OnUnitActiveSec=30min） | 高频增量下载；`Restart=on-failure` |
-| `oss-merge.timer/.service` | 北京 01:30（=UTC 17:30）+ 可选 13:30（=UTC 05:30）；`Persistent=true` | 合并+归档+抽样 |
-| `oss-sync-upload.service` | merge 成功后触发 | rsync 推送（限速参数待定） |
+| systemd timer/service | ❌ 环境无 systemd | 若未来部署到有 systemd 的宿主机可用（等价设计） |
+| cron | ❌ 无二进制；容器内安装重启丢失 | 不可靠 |
+| 平台 supervisord 加 program | ⚠️ 需改平台配置 + 重启 supervisor（会重启 136 天 uptime 的平台服务） | 风险高，不采用 |
+| **k8s CronJob** | ⏳ 正式集群部署时首选 | 需 k8s 管理权限（当前开发 pod 无） |
+| **自研常驻 daemon + 自有 supervisor 实例** | ✅ **当前采用** | 见下 |
 
-- 所有服务共用 fcntl 单实例锁（防重叠）；`Persistent=true` 补跑错过的任务。
-- 时区注意：机器 UTC，timer 写 UTC 时刻；`--date` 用脚本计算的北京日期。
+### 推荐：`oss-pipeline-daemon`（自研常驻调度进程）
+
+**结构**：调度 daemon（Python 3.13，asyncio/循环）由**自有 supervisor 实例**守护（独立配置/socket，不碰平台）。
+
+```
+自有 supervisord（守护 daemon，autorestart=true）
+   └─ oss-pipeline-daemon（常驻）
+        ├─ 下载轮询循环：每 30-60 分钟 tick（北京日期增量下载）
+        ├─ 每日合并调度：北京 01:30 完整 + 可选 13:30 半程（zoneinfo 算北京时刻）
+        ├─ 合并完成后触发 rsync 同步
+        ├─ 心跳文件（work/daemon.heartbeat，监控用）
+        ├─ 日志轮转（work/log/）
+        └─ fcntl 单实例锁（复用 sync.lock 体系）
+```
+
+- **守护**：自有 supervisord（`oss-supervisord.conf`，独立 socket/日志）——daemon 崩溃自动拉起；daemon 自身异常捕获不退出（调度循环 try/except）
+- **局限**：自有 supervisor 若挂掉无外部拉起（容器内无 init 管理）——通过心跳监控兜底；正式部署迁移 k8s CronJob（每任务独立 pod，天然重启语义）
+- **时区**：机器 UTC；daemon 内用 `zoneinfo("Asia/Shanghai")` 计算北京时刻；`--date` 传北京日期
+
+### 调度时刻（与 §2/§3 一致）
+
+| 任务 | 频次 | 北京时刻 |
+|---|---|---|
+| 下载轮询 | 30-60 min | 全天 |
+| 合并（完整） | 每日 1 次 | 01:30 |
+| 合并（半程，可选） | 每日 1 次 | 13:30 |
+| rsync 同步 | 合并成功后 | — |
 
 ## 7. 待办 / 备忘
 
 - [ ] **目标集群到位**（机器/网络路径/账号）
 - [ ] **出口带宽实测**：rsync 1GB 测试文件往返测速（入口/出口），记录真实数字 → 定交付范围（a/b）+ 限速参数
+- [ ] **实施 oss-pipeline-daemon**：调度 daemon + 自有 supervisord 配置（§6 方案）
 - [ ] 下载器避让参数（高峰时段限流/暂停）——待带宽画像确认
 - [ ] 历史 9 天回填计划（07-30~08-07，131GB ≈ 36h 下载）——建议回填时下载器全量跑 + 合并逐日
 - [ ] 磁盘保留策略（archive 本地留存窗口、merged .bak 轮转）
 - [ ] 半程预览（13:30）是否启用——待下游延迟需求确认
-- [ ] 部署位置（本机 vs 专门部署机）确认
+- [ ] 正式部署形态：k8s CronJob vs 宿主机 systemd（视最终环境定）
 
 ## 8. 相关文档
 
