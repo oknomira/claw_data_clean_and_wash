@@ -104,6 +104,15 @@ def sample_day(
     (samples_dir / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+    # Stale samples: models whose sessions no longer exist in the current
+    # merged output (e.g. failed-only chains now correctly skipped, review
+    # 2026-08-07) would otherwise linger forever — sample_day only ever
+    # wrote selected files, never cleaned up.
+    manifest_files = {s["file"] for s in manifest["samples"]}
+    for old in samples_dir.glob("*.json"):
+        if old.name != "manifest.json" and old.name not in manifest_files:
+            logger.info("sample_day: removing stale sample %s", old.name)
+            old.unlink()
     logger.info("sample_day: wrote %s samples to %s", len(manifest["samples"]), samples_dir)
     return {"date": date_str, "models": len(chosen), "samples": len(manifest["samples"]), "dir": str(samples_dir)}
 
