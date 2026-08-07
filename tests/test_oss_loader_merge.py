@@ -321,7 +321,8 @@ class TestMergeSession:
         merged = merge_session([snap])
         record = to_unisound_record(merged)
         last_turn = record["dialog"][-1]
-        tc = last_turn[record["Chosen"]]["tool_calls"][0]
+        answer_key = next(iter(record["Chosen"].values()))
+        tc = last_turn[answer_key]["tool_calls"][0]
         assert tc["function"]["name"] == "read"
         assert tc["function"]["arguments"] == {"path": "/a/b.md"}
 
@@ -337,13 +338,14 @@ class TestToUnisoundRecord:
         )
         record = to_unisound_record(merge_session([snap]))
         assert record["id"] == "t1"
-        assert record["domain"] == "general"
-        assert record["task_describe"] == "api_log-en"  # English query
+        assert record["domain"] == "单轮"
+        assert record["task_describe"] == "u2-api_log-en"  # English query
         assert record["data_source"] == "maas_service"
-        assert record["Chosen"] == "u2@default"
+        assert record["Chosen"] == {"default": "u2@default"}
         assert record["Rejected"] == "u2@default"
-        assert record["dialog"][-1][record["Chosen"]]["model"] == "u2"
-        assert record["dialog"][-1][record["Chosen"]]["reasoning_effort"] == ""
+        answer_key = next(iter(record["Chosen"].values()))
+        assert record["dialog"][-1][answer_key]["model"] == "u2"
+        assert record["dialog"][-1][answer_key]["reasoning_effort"] == ""
 
     def test_english_query_suffix(self):
         zh = {"role": "user", "content": "你好，今天天气怎么样？"}
@@ -352,7 +354,7 @@ class TestToUnisoundRecord:
             _chunk_snapshot("a", "u", "t1", [SYS, zh], output={"content": "今天晴"}),
         )
         record = to_unisound_record(merge_session([snap]))
-        assert record["task_describe"] == "api_log"
+        assert record["task_describe"] == "u2-api_log"
 
     def test_tools_direct_format(self):
         """glm-style direct tools {name, description, input_schema}."""
@@ -453,7 +455,7 @@ class TestProtocolConsistency:
             {"role": "assistant", "content": "好的"},
         ]
         rec = self._record(messages)
-        assert rec["task_describe"] == "api_log"  # not api_log-en (query is Chinese)
+        assert rec["task_describe"] == "u2-api_log"  # not ...-en (query is Chinese)
 
 
 class TestScaffoldDomain:
@@ -466,14 +468,14 @@ class TestScaffoldDomain:
         ]
         snap = parse_snapshot("k", _chunk_snapshot("k", "u1", "t1", messages, output={"content": "hi"}))
         rec = to_unisound_record(merge_session([snap]))
-        assert rec["domain"] == "Agent"
+        assert rec["domain"] == "GeneralAgent"
         assert rec["scaffold"] == "OpenClaw"
         assert rec["query_source"] == ""
 
     def test_general_domain_without_scaffold(self):
         snap = parse_snapshot("k", _chunk_snapshot("k", "u1", "t1", [SYS, USER], output={"content": "hi"}))
         rec = to_unisound_record(merge_session([snap]))
-        assert rec["domain"] == "general"
+        assert rec["domain"] == "单轮"
         assert rec["scaffold"] == ""
 
 
@@ -560,18 +562,18 @@ class TestReasoningEffort:
         dialogs = rec["dialog"]
         # turn 0 (a1) came from snap1 → effort=high; turn 1 (a2) from snap2 → max
         assert dialogs[0]["Assistant"]["reasoning_effort"] == "high"
-        assert dialogs[1][rec["Chosen"]]["reasoning_effort"] == "max"
+        assert dialogs[1][next(iter(rec["Chosen"].values()))]["reasoning_effort"] == "max"
 
     def test_chosen_suffix_from_last_turn(self):
         rec = to_unisound_record(self._two_snapshot_chain())
-        assert rec["Chosen"] == "u2@max"
+        assert rec["Chosen"] == {"max": "u2@max"}
         assert rec["Rejected"] == "u2@max"
 
     def test_chosen_default_suffix_without_effort(self):
         snap = parse_snapshot("k", _chunk_snapshot("k", "u1", "t1", [SYS, USER],
                                                    output={"content": "a"}))
         rec = to_unisound_record(merge_session([snap]))
-        assert rec["Chosen"] == "u2@default"
+        assert rec["Chosen"] == {"default": "u2@default"}
 
 
 class TestAnthropicToolTurnAlignment:
@@ -606,7 +608,7 @@ class TestAnthropicToolTurnAlignment:
         assert turn0["model"] == "u2"
         assert turn0["tool_calls"][0]["function"]["name"] == "Read"
         # the final turn keeps snap2's effort
-        assert rec["dialog"][-1][rec["Chosen"]]["reasoning_effort"] == "max"
+        assert rec["dialog"][-1][next(iter(rec["Chosen"].values()))]["reasoning_effort"] == "max"
 
 
 class TestLastTurnKeyMatchesChosen:
@@ -617,7 +619,7 @@ class TestLastTurnKeyMatchesChosen:
         snap = parse_snapshot("k", _chunk_snapshot("k", "u1", "t1", [SYS, USER],
                                                    output={"content": "a"}))
         rec = to_unisound_record(merge_session([snap]))
-        assert rec["Chosen"] == "u2@default"
+        assert rec["Chosen"] == {"default": "u2@default"}
         last = rec["dialog"][-1]
         assert "Assistant" not in last
         assert last["u2@default"]["answer"] == "a"
@@ -635,7 +637,7 @@ class TestLastTurnKeyMatchesChosen:
         )
         p2["request_param"]["output_config"] = {"effort": "max"}
         rec = to_unisound_record(merge_session([parse_snapshot("s1", p1), parse_snapshot("s2", p2)]))
-        assert rec["Chosen"] == "u2@max"
+        assert rec["Chosen"] == {"max": "u2@max"}
         assert rec["dialog"][0]["Assistant"]["answer"] == "a1"  # earlier turn: Assistant
         last = rec["dialog"][-1]
         assert "Assistant" not in last

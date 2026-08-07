@@ -1,5 +1,5 @@
 转至元数据结尾
-创建： 刘畅，最新修改： 李雪 不到1分钟以前
+创建： 刘畅，最新修改： 李雪 于 八月 04, 2026
 转至元数据起始
 数据标准格式说明
 除必备字段外，尽可能多的保留原数据集的信息，便于后续做验证、分类等
@@ -18,7 +18,7 @@ task_descibe区分中英文，若query为英文，则taskdescribe增加“-en”
 内部数据以 Unisound_ 开头，如: Unisound_compound_instruction (云知声自构建复杂指令)
 data_source ： 来自开源数据集的具体描述，无具体要求，但尽可能的不丢失原始数据描述信息
 Chosen ：必须，字典，且不为空，标识 dailog 中不同Effort对应的更好的答案所在的 key 名，同一模型key名统一
-取值：
+key取值：
 'none' | 'low' | 'high' | 'max'             ←  本版本新增规范
 
 已有key名：Assistant、GPT35、Qwen1.5-14B-Chat、Qwen_72B、Qwen1.5-72B、GPT4（历史不确定哪个接口生成的数据）、Uni_Gen、UniGPT2.08.01.00.240315、azure-gpt4-1106-turbo-preview-batch azure-gpt4-32k-batch、azure-gpt4-8k-batch
@@ -68,7 +68,7 @@ Agentic独有
     "domain": "Agent",
     "task_describe": "internal_web_tool",
     "data_source": "multiturn_dialog_search_and_answer",
-    "Chosen": "Assistant",
+    "Chosen": {"high":"Assistant"},
     "Rejected": "Assistant",
     "system_prompt": "You are OpenHands agent... <ROLE>...",   // 行为规范，若无行为规范，则为空
     "tools": [
@@ -140,3 +140,32 @@ Agentic独有
 ms-swift：https://swift.readthedocs.io/zh-cn/latest/Instruction/Agent-support.html
 之前定义的规范：数据版本迭代记录、标准数据格式-240929
 了解模板拼接：不同模型拼接模板说明
+
+
+
+转至元数据结尾
+创建： 李雪，最新修改于： 三月 05, 2026
+转至元数据起始
+数据类别划分
+通用：
+	单轮	 
+ 	多轮	 
+ 	角色扮演	 
+ 	多语言能力	国际化后续考虑多语言翻译/多语言对话等；第一版本暂不考虑
+ 	长上下文	 
+ 	指令遵循	 
+ 	写诗	原始数据的类别，考虑丢弃？
+ 	自我认知	 
+ 	安全合规	 
+
+Reasoning；
+	Math	 
+ 	Code	 
+ 	STEM	 
+ 	Logic	 
+    
+Agentic；
+	CodingAgent	 
+ 	TerminalAgent	 
+ 	SearchAgent	 
+ 	GeneralAgent	 

@@ -36,7 +36,6 @@ from oss_loader.scaffold import detect_scaffold, extract_system_prompt
 logger = logging.getLogger(__name__)
 
 # Unisound output identity (per grill decisions, 2026-08-04)
-DOMAIN = "general"
 TASK_DESCRIBE = "api_log"
 DATA_SOURCE = "maas_service"
 
@@ -741,18 +740,11 @@ def to_unisound_record(session: MergedSession) -> dict[str, Any]:
             if user_text:
                 query_text = user_text
                 break
-    task_describe = TASK_DESCRIBE
-    if _looks_english(query_text):
-        task_describe = f"{TASK_DESCRIBE}-en"
     # Scaffold detection (F12, review round-3): the raw data has no
     # structured scaffold field; the name comes from the system prompt's
-    # template head. Only when a scaffold is positively identified does
-    # the record count as agent data (domain=Agent); everything else stays
-    # general to avoid misclassifying non-agent data (user decision
-    # 2026-08-06). query_source has no source field to extract from, so it
-    # stays empty.
+    # template head. query_source has no source field to extract from, so
+    # it stays empty.
     scaffold = detect_scaffold(session.system_prompt)
-    domain = "Agent" if scaffold else DOMAIN
     # Chosen/Rejected carry the LAST turn's model and reasoning effort
     # (format spec :42, review reasoning_effort 2026-08-06): Model@effort
     # when a level was extracted, Model@default otherwise (user decision B).
@@ -760,11 +752,21 @@ def to_unisound_record(session: MergedSession) -> dict[str, Any]:
     final_model = last_assistant.get("model") or session.final_model or "Assistant"
     final_effort = last_assistant.get("reasoning_effort") or ""
     chosen = f"{final_model}@{final_effort}" if final_effort else f"{final_model}@default"
-    # The LAST turn's assistant key must equal the Chosen value (spec
+    # The LAST turn's assistant key must equal the answer key (spec
     # :20/:26/:41-42 — "Chosen 的值必须在 dialog[-1] 中出现"); earlier
     # turns keep the "Assistant" key.
     if dialog and "Assistant" in dialog[-1]:
         dialog[-1][chosen] = dialog[-1].pop("Assistant")
+    # Format update 2026-08-07 (data_format_unisound v260807):
+    # - domain: scaffold OR any tools → GeneralAgent (agentic, no purpose
+    #   distinction); otherwise single/multi turn by dialog length
+    # - Chosen: dict {effort: answer key} ('default' when no level
+    #   extracted); Rejected: answer key string
+    # - task_describe: "<model>-api_log" (model = last turn's model)
+    domain = "GeneralAgent" if (scaffold or session.tools) else ("单轮" if len(dialog) <= 1 else "多轮")
+    task_describe = f"{final_model}-{TASK_DESCRIBE}"
+    if _looks_english(query_text):
+        task_describe = f"{task_describe}-en"
     return {
         "id": session.session_id,
         "domain": domain,
@@ -772,7 +774,7 @@ def to_unisound_record(session: MergedSession) -> dict[str, Any]:
         "data_source": DATA_SOURCE,
         "query_source": "",
         "scaffold": scaffold,
-        "Chosen": chosen,
+        "Chosen": {final_effort or "default": chosen},
         "Rejected": chosen,
         "system_prompt": session.system_prompt,
         "tools": _convert_tools(session.tools),

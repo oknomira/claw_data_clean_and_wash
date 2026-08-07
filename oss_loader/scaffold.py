@@ -62,7 +62,8 @@ def detect_scaffold(system_prompt: str) -> str:
     """Match the system prompt's template head to a known scaffold name.
 
     Returns "" when the prompt is empty or no scaffold is recognized
-    (domain then stays general; see to_unisound_record).
+    (domain falls back to GeneralAgent-if-tools / single-multi turn;
+    see to_unisound_record).
     """
     if not system_prompt:
         return ""

@@ -138,7 +138,23 @@ stdout_logfile=/dev/stdout   # 容器日志走 stdout（k8s 日志采集）
 - [ ] 半程预览（13:30）是否启用——待下游延迟需求确认
 - [ ] 正式部署环境确认（镜像仓库/集群/存储类）
 
-## 8. 相关文档
+## 8. 续接清单（2026-08-07 建立，下周资源到位后继续）
+
+**环境事实（当前开发机）**：k8s pod 容器；PID 1 = 平台 supervisord（勿动）；无 systemd/cron；docker daemon 可用（火山 registry mirror + `mirrors.ivolces.com` apt/pip 内网源）；venv `.venv`（`@/kanas/.../claw_data_clean_and_wash/.venv` 约定见 CLAUDE.md）；TOS 凭据在 `~/.oss_loader/config`（AK/SK 也可用 env `TOS_AK/TOS_SK`）；git remote = github oknomira（推送需代理 `source /fs/nlp/liuchang/use_ecs_proxy.sh`）。
+
+**关键命令**：
+- 全量重建：`./.venv/bin/python -m oss_loader.cli sync --date YYYYMMDD --force`
+- 镜像构建：`./scripts/build_image.sh`（IMAGE=oss-pipeline:latest 已验证可构建）
+- 本地 daemon：`oss-loader daemon`（env: OSS_RSYNC_TARGET 等）
+
+**待办（按优先级）**：
+1. 目标集群到位 → **1GB 测试文件 rsync 往返测速**（入口/出口）→ 定交付范围（a 仅 merged / b 全部）+ 限速参数（OSS_RSYNC_BWLIMIT_DAY/NIGHT）
+2. k8s 编排清单（Deployment/CronJob + PV + Secret）——部署环境确认后
+3. 历史 9 天回填（07-30~08-07，131GB ≈ 36h 下载；回填建议下载器全量 + 合并逐日）
+4. 磁盘保留策略（archive 留存窗口、merged .bak 轮转）
+5. 半程预览（13:30）开关确认
+
+## 9. 相关文档
 
 - 流程/内存/格式：`pipeline-design.md`；CLI：`oss-loader-design.md`；数据事实：`README.md`（docs/phase_august/）
 - 带宽历史实测：`pipeline-design.md` M1/M3 段（~1MB/s 入口）

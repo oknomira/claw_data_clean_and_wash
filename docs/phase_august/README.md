@@ -34,10 +34,10 @@
 |---|---|---|---|
 | 1 | 会话聚类 | **前缀匹配聚类**（user_id + 消息前缀） | ✅ 严格包含 + 等长去重（M2 修复后） |
 | 2 | 输出粒度 | **每日一个 JSONL**，每行一个完整 session | ✅ |
-| 3 | Chosen/Rejected | ~~Chosen=Rejected=模型名，不写 effort 后缀~~ → **Model@effort**（最后轮 effort 非空）/ **Model@default**（空），全会话改写（决策 B，2026-08-06 覆盖原 #3） | ✅ |
+| 3 | Chosen/Rejected | ~~Chosen=Rejected=模型名~~ → **Model@effort** 后缀（决策 B）→ **v260807：Chosen=字典 `{effort: 答案键}`**（effort 空用 `default`），Rejected=答案键字符串；答案键=`Model@effort`/`Model@default`（格式更新 2026-08-07 覆盖） | ✅ |
 | 4 | 跨天会话 | **每日文件可重建**：跨天会话以最新快照为准重新生成 | ✅ |
 | 5 | thought 保留 | **逐快照重建**：reasoning_content→thought | ✅ 消息级提取 + 回灌剥离补偿 + 位置对齐 |
-| 6 | 命名 | `domain=general`，`task_describe=api_log`（英文 query 加 `-en`） | ✅ |
+| 6 | 命名 | ~~`domain=general`，`task_describe=api_log`~~ → **v260807：domain 收束**（scaffold 或 tools → `GeneralAgent`；否则按轮数 `单轮`/`多轮`），**task_describe=`<模型名>-api_log`**（英文 query 加 `-en`） | ✅ |
 | 7 | id | **trace_id** | ✅ |
 | 8 | system_prompt | **规则抽离**：工具描述移出，行为约束保留 | ⚠️ **未实现**（M5 遗留：原样保留，与 tools 重复存储，非丢失） |
 | 9 | 注入 user 消息 | 保留进 dialog | ✅ |
