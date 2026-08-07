@@ -100,3 +100,60 @@ effort 标签"有且大致合理"，但不严格逐轮精确。若下游按 effo
 - 放大：glm 1.8× / u2 4.2× / kimi 7.6×（u2-med、qwen3.7-plus 正确为 0）
 - 随机原始快照 effort 率：glm-5.2 46.9% / u2 10.9% / kimi-k3 7.7% / u2-med 0% / qwen3.7-plus 0%
 - 测试：32 merge 测试通过（含 `TestReasoningEffort`）
+
+---
+
+## 六、Round-2 验证：`_align_output` Anthropic 工具轮修复（提交 `1baaa31`，2026-08-07）
+
+针对第三节 P2 建议 #1/#2 的修复。复审方法：通读 `1baaa31` diff、运行全量测试、对修复后代码重做确定性归属测量（含三分类口径修正）。
+
+### 修复内容（与建议一致，7 行）
+
+`_align_output`（merge.py:690）tool_call ID 匹配改为：
+```python
+tool_calls = m.get("tool_calls") or _extract_tool_calls_from_content(m.get("content"))
+```
+即 OpenAI `tool_calls` 字段缺失时，回退读 Anthropic content-block `tool_use`。新增 `TestAnthropicToolTurnAlignment`：snap1(effort=high) 产出纯 tool_use 轮，snap2(effort=max) 回填该轮 → 断言该轮 effort=**high**（producer），非 max（backfill）。修复前该轮不对齐→错取 max。
+
+### 验证项
+
+| 项 | 结果 |
+|---|---|
+| 代码与建议一致 | ✅ merge.py:690 |
+| 新测试覆盖 flagged 缺口 | ✅ `TestAnthropicToolTurnAlignment`（纯 tool_use 轮归属 producer） |
+| 全量测试 | ✅ **294 passed**（merge 33，+1 新；零回归） |
+| producer-effort 不变量 | ✅ chain-internal 对齐轮 973/973 匹配，0 错配 |
+| 误匹配风险 | ✅ 低（仅 OpenAI 字段缺失时追加 fallback；tool ID 全局唯一，不破坏既有对齐） |
+
+### 关键澄清：99.1% "回退"口径本身需修正
+
+Round-1 把"非 loop-2 对齐"一律算作"loop-1 回退（可能错）"。Round-2 三分类复测发现口径不准，准确拆解（重构 80 用户会话）：
+
+| 归类 | 占比 | 性质 |
+|---|---|---|
+| loop-2 对齐（chain 内部轮） | 0.9% | producer 已知，精确（973/973 0 错配） |
+| appended 末轮（latest=producer） | ~0%（本数据 latest 多为 effort=""） | producer 已知，精确 |
+| **loop-1 回退** | **99.1%** | **多为"记录链之前就存在的轮"**（在首快照初始 context 里，其真正产出者从未被记录 → effort 本不可知） |
+
+即：99.1% 主要是**记录链之前的历史轮**（producer 不可知），loop-1 用"最早快照的 effort"做合理 best-effort——**这不是修复要解决的 bug，也无法精确化**（产出快照根本没被记录）。Round-1 把它一并归为"未验证回退"是口径偏严。
+
+### 为什么修复实测不动大盘（commit message 诚实写了"81.2% 分布不变"）
+
+1. **常量-effort 会话占绝大多数**（实测多-effort 用户在单会话内 effort 不变）→ 即使归属路径不同，值也一样。
+2. **真实 glm 链内轮多带 answer 文本**（如 "Let me find..."），本就走文本对齐命中，不走修复的 tool-ID 路径；纯 tool 轮（空 answer）且链内、且跨 effort 的情况在本数据里罕见。
+
+故 loop-2 占比实测几乎没变（970→973），但修复对**混合-effort 会话里的纯工具轮**（罕见但语义关键）从"错取下一个快照 effort"修正为"取真正产出者 effort"——测试已证明该路径修对。
+
+### Round-2 结论
+
+- **flagged 的 P2 缺口（`_align_output` Anthropic 工具轮对齐）已正确闭合**：代码、测试、回归均干净，与建议完全一致。
+- **残留的 loop-1 回退（99%）是固有的 best-effort**（pre-chain 历史轮的 producer 不可知），非缺陷，无法也不必"修"。Round-1 第三节对它的定性偏严，以此为准。
+- **effort 特性最终态**：提取生效（81% 覆盖）、链内轮精确归属（含修复后的 tool 轮路径）、pre-chain 轮 best-effort、Chosen@effort 后缀、294 测试通过。
+- **effort 这条线到此收尾，无需再开修复轮次。**
+
+### Round-2 实测补充（2026-08-07）
+
+- 全量测试：294 passed（merge 33，含 `TestReasoningEffort` + `TestAnthropicToolTurnAlignment`）
+- 三分类归属：loop-2 对齐 0.9% / appended 末轮 ~0% / loop-1 回退 99.1%（后者主体为 pre-chain 历史轮）
+- producer-effort 不变量：chain-internal 对齐轮 973/973 匹配
+- merged 文件已用修复后代码重建（2026-08-07 02:14），指标与修复前一致（36,487 sessions，effort 81.2% 非空）
