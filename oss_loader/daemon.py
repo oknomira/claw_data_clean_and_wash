@@ -10,6 +10,14 @@ dir (PV in container deployments) so all processes/containers see them.
 
 - download: every --download-interval-min (default 30) fetch TODAY's
   (Beijing) increment; checkpointed, repeated polls are cheap no-ops
+- init: on startup, when the data dirs are EMPTY (fresh deployment), run a
+  full backfill first — per-day download+merge+archive for every TOS date
+  (idempotent via markers, resumes after interruption) before entering the
+  normal rhythm; --skip-init disables
+- scaffold probe: daily at --probe-time (default 00:30, BEFORE the 01:30
+  full merge) — scan raw snapshots for known scaffolds and unknown
+  template candidates, write a report to work/reports/ for the
+  scaffold-probe skill (name table updates stay human/LLM-confirmed)
 - merge full: daily at --merge-full-time (default 01:30) on YESTERDAY's
   data with --archive (the only run that archives originals)
 - merge half (optional, --merge-half): daily at --merge-half-time
@@ -69,6 +77,8 @@ class PipelineDaemon:
         merge_full_time: str = "01:30",
         merge_half: bool = False,
         merge_half_time: str = "13:30",
+        probe_time: str = "00:30",
+        skip_init: bool = False,
         rsync_target: str = "",
         rsync_bwlimit_day: int = 3125,    # KB/s ≈ 25 Mbps (5% of 500Mbps)
         rsync_bwlimit_night: int = 12800,  # KB/s ≈ 100 Mbps (20%)
@@ -80,6 +90,8 @@ class PipelineDaemon:
         self.merge_full_time = merge_full_time
         self.merge_half = merge_half
         self.merge_half_time = merge_half_time
+        self.probe_time = probe_time
+        self.skip_init = skip_init
         self.rsync_target = rsync_target
         self.rsync_bwlimit_day = rsync_bwlimit_day
         self.rsync_bwlimit_night = rsync_bwlimit_night
@@ -90,6 +102,7 @@ class PipelineDaemon:
         self._last_download: datetime | None = None
         self._last_merge_full: datetime | None = None
         self._last_merge_half: datetime | None = None
+        self._last_probe: datetime | None = None
         self._last_sync_ok: bool = False
         self._shutdown = False
 
@@ -180,12 +193,103 @@ class PipelineDaemon:
         finally:
             lock.release()
 
+    # ── full init (fresh deployment) ─────────────────────────────────
+
+    def _needs_init(self) -> bool:
+        """True when the merged dir holds no records (fresh deployment)."""
+        return not any(self.config.merged_dir.glob("*.jsonl"))
+
+    def _run_init(self) -> None:
+        """Backfill every TOS date: per-day download+merge+archive.
+
+        Idempotent (processed markers) — an interrupted init resumes on
+        the next start. Runs before the normal rhythm and blocks it (the
+        download stream is the bottleneck anyway).
+        """
+        client = TosClient(self.config)
+        _, prefixes = client.list_objects(DATA_ROOT + "/", delimiter="/", limit=1000)
+        dates = sorted(
+            p.rstrip("/").rsplit("/", 1)[-1]
+            for p in prefixes
+            if p.rstrip("/").endswith("/") and p.rstrip("/").rsplit("/", 1)[-1].isdigit()
+        )
+        logger.info("init: %d TOS dates to backfill: %s .. %s", len(dates), dates[0] if dates else "-", dates[-1] if dates else "-")
+        lock = TaskLock(self.lock_dir / "init.lock", 90 * 3600, "init")
+        if not lock.try_acquire():
+            logger.warning("init skipped: another init is running")
+            return
+        try:
+            for date in dates:
+                if not self._needs_init():
+                    logger.info("init: merged no longer empty, stopping backfill")
+                    break
+                logger.info("init: backfilling %s", date)
+                self._run_merge(date, archive=True)
+            logger.info("init: backfill complete")
+        finally:
+            lock.release()
+
+    # ── scaffold probe (daily, before the full merge) ───────────────
+
+    def _run_probe(self) -> None:
+        """Scan raw snapshots and write a scaffold report to work/reports/.
+
+        Detects unknown template candidates for the scaffold-probe skill;
+        name-table updates stay human/LLM-confirmed (never automatic).
+        """
+        lock = TaskLock(self.lock_dir / "probe.lock", 2 * 3600, "probe")
+        if not lock.try_acquire():
+            logger.info("probe skipped: another probe is running")
+            return
+        try:
+            from oss_loader.scaffold import probe_scaffolds
+
+            # Probe the most recent day with raw snapshots (runs before
+            # the full merge, which processes yesterday's data).
+            dates = sorted(
+                (p.name for p in self.config.download_dir.glob("*") if p.is_dir() and p.name.isdigit()),
+                reverse=True,
+            )
+            raw_dir = self.config.download_dir / dates[0] if dates else None
+            if raw_dir is None:
+                logger.info("probe: no raw snapshots downloaded yet")
+                return
+            result = probe_scaffolds(raw_dir, sample_size=500)
+            report_dir = self.config.work_dir / "reports"
+            report_dir.mkdir(parents=True, exist_ok=True)
+            report = {
+                "date": _now_bj().strftime("%Y%m%d"),
+                "probe": result,
+                "note": "unknown_templates are candidates; update SCAFFOLDS in oss_loader/scaffold.py via the scaffold-probe skill",
+            }
+            import json
+
+            report_path = report_dir / f"scaffold_probe_{report['date']}.json"
+            report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+            logger.info(
+                "probe: %d snapshots, known %d scaffolds, %d unknown templates → %s",
+                result["sampled"], len(result["known"]), len(result["unknown_templates"]), report_path,
+            )
+        except Exception:  # noqa: BLE001
+            logger.exception("probe failed")
+        finally:
+            lock.release()
+
     # ── main loop ────────────────────────────────────────────────────
 
     def run(self) -> None:
-        logger.info("oss-pipeline-daemon started (interval=%smin, full=%s, half=%s%s, rsync=%s)",
-                    self.download_interval_min, self.merge_full_time, self.merge_half_time,
-                    " enabled" if self.merge_half else " disabled", self.rsync_target or "off")
+        logger.info(
+            "oss-pipeline-daemon started (interval=%smin, full=%s, half=%s%s, probe=%s, rsync=%s)",
+            self.download_interval_min, self.merge_full_time, self.merge_half_time,
+            " enabled" if self.merge_half else " disabled", self.probe_time, self.rsync_target or "off",
+        )
+        logger.info(
+            "status & ops:  oss-loader status [--date]  |  logs: %s  |  heartbeat: %s  |  locks: %s  |  scaffold reports: %s",
+            "stdout/journald", self.heartbeat_path, self.lock_dir, self.config.work_dir / "reports",
+        )
+        if self._needs_init() and not self.skip_init:
+            logger.info("data dirs are empty — running full init before the normal rhythm")
+            self._run_init()
         while not self._shutdown:
             now = _now_bj()
             try:
@@ -202,6 +306,10 @@ class PipelineDaemon:
         ):
             self._run_download()
             self._last_download = now
+        # scaffold probe: daily before the full merge (00:30 default)
+        if self._is_due(now, self.probe_time, self._last_probe):
+            self._run_probe()
+            self._last_probe = now
         # merge full (yesterday, with archive)
         if self._is_due(now, self.merge_full_time, self._last_merge_full):
             yesterday = (now - timedelta(days=1)).strftime("%Y%m%d")
@@ -251,6 +359,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--merge-full-time", default=_env_str("OSS_MERGE_FULL_TIME", "01:30"))
     parser.add_argument("--merge-half", action="store_true", default=os.getenv("OSS_MERGE_HALF", "0") in ("1", "true", "yes"))
     parser.add_argument("--merge-half-time", default=_env_str("OSS_MERGE_HALF_TIME", "13:30"))
+    parser.add_argument("--probe-time", default=_env_str("OSS_PROBE_TIME", "00:30"))
+    parser.add_argument("--skip-init", action="store_true", default=os.getenv("OSS_SKIP_INIT", "0") in ("1", "true", "yes"))
     parser.add_argument("--tick-seconds", type=int, default=_env_int("OSS_TICK_SECONDS", 30))
     args = parser.parse_args(argv)
 
@@ -267,6 +377,8 @@ def main(argv: list[str] | None = None) -> int:
         merge_full_time=args.merge_full_time,
         merge_half=args.merge_half,
         merge_half_time=args.merge_half_time,
+        probe_time=args.probe_time,
+        skip_init=args.skip_init,
         rsync_target=os.getenv("OSS_RSYNC_TARGET", ""),
         rsync_bwlimit_day=_env_int("OSS_RSYNC_BWLIMIT_DAY", 3125),
         rsync_bwlimit_night=_env_int("OSS_RSYNC_BWLIMIT_NIGHT", 12800),

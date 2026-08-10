@@ -103,13 +103,15 @@ stdout_logfile=/dev/stdout   # 容器日志走 stdout（k8s 日志采集）
 
 ```
 自有 supervisord（守护 daemon，autorestart=true）
-   └─ oss-pipeline-daemon（常驻）
+   └─ oss-pipeline-daemon（常驻，2026-08-10 增强）
+        ├─ 启动 init：数据目录为空（新部署）→ 逐日全量回填（download+merge+archive，marker 幂等，中断续跑；--skip-init 关闭）
         ├─ 下载轮询循环：每 30-60 分钟 tick（北京日期增量下载）
+        ├─ 脚手架 probe：每日 00:30（01:30 合并前）探查最近有数据的日期 → work/reports/scaffold_probe_<date>.json（候选供 scaffold-probe skill 确认，名表不自动改）
         ├─ 每日合并调度：北京 01:30 完整 + 可选 13:30 半程（zoneinfo 算北京时刻）
         ├─ 合并完成后触发 rsync 同步
+        ├─ 启动日志打印状态查看命令（oss-loader status / 心跳 / 锁 / 报告位置）
         ├─ 心跳文件（work/daemon.heartbeat，监控用）
-        ├─ 日志轮转（work/log/）
-        └─ fcntl 单实例锁（复用 sync.lock 体系）
+        └─ TaskLock 互斥（work/task_lock/，每任务防重入；注意：异常退出（SIGKILL）会残留锁，超时 max_duration 后自动接管）
 ```
 
 - **守护**：自有 supervisord（`oss-supervisord.conf`，独立 socket/日志）——daemon 崩溃自动拉起；daemon 自身异常捕获不退出（调度循环 try/except）

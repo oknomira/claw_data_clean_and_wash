@@ -11,7 +11,7 @@ BJ = ZoneInfo("Asia/Shanghai")
 
 
 def _daemon(tmp_path: Path, **kwargs) -> PipelineDaemon:
-    config = LoaderConfig(work_dir=tmp_path / "work")
+    config = LoaderConfig(work_dir=tmp_path / "work", merged_dir=tmp_path / "merged")
     return PipelineDaemon(config, **kwargs)
 
 
@@ -125,3 +125,42 @@ class TestTick:
         monkeypatch.setattr(d, "_run_sync", lambda: syncs.append(1))
         d._tick(_bj(2026, 8, 7, 2, 0))
         assert syncs == [1]
+
+
+class TestInitAndProbe:
+    def test_needs_init_empty_merged(self, tmp_path):
+        d = _daemon(tmp_path)
+        assert d._needs_init() is True
+
+    def test_needs_init_false_with_merged(self, tmp_path):
+        merged = tmp_path / "work" / ".." / "merged"
+        # _daemon puts work_dir=tmp_path/work; merged dir defaults to cwd/merged
+        from oss_loader.config import LoaderConfig
+        config = LoaderConfig(work_dir=tmp_path / "work", merged_dir=tmp_path / "merged")
+        (tmp_path / "merged").mkdir(parents=True)
+        (tmp_path / "merged" / "20260804.jsonl").write_text("{}\n", encoding="utf-8")
+        d = PipelineDaemon(config)
+        assert d._needs_init() is False
+
+    def test_probe_due_at_0030(self, tmp_path, monkeypatch):
+        d = _daemon(tmp_path)
+        probes = []
+        monkeypatch.setattr(d, "_run_probe", lambda: probes.append(1))
+        d._tick(_bj(2026, 8, 7, 1, 0))  # after 00:30 → probe runs
+        assert probes == [1]
+        assert d._last_probe == _bj(2026, 8, 7, 1, 0)
+
+    def test_probe_not_due_before_0030(self, tmp_path, monkeypatch):
+        d = _daemon(tmp_path)
+        probes = []
+        monkeypatch.setattr(d, "_run_probe", lambda: probes.append(1))
+        d._tick(_bj(2026, 8, 7, 0, 10))
+        assert probes == []
+
+    def test_probe_once_per_day(self, tmp_path, monkeypatch):
+        d = _daemon(tmp_path)
+        probes = []
+        monkeypatch.setattr(d, "_run_probe", lambda: probes.append(1))
+        d._tick(_bj(2026, 8, 7, 1, 0))
+        d._tick(_bj(2026, 8, 7, 12, 0))  # same day, already probed
+        assert probes == [1]
