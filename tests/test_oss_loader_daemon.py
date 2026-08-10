@@ -257,3 +257,27 @@ class TestSyncDayBwlimit:
                            download_dir=tmp_path / "download")
         summary = sync_day(_FakeClient(), cfg, "20260101", bwlimit_kbps=1000)
         assert summary["objects"] == 0
+
+
+class TestMergeBwlimit:
+    """F-B close-out: daemon bulk merges carry the ToD bandwidth budget."""
+
+    def test_merge_passes_bwlimit(self, tmp_path, monkeypatch):
+        from oss_loader.sync import sync_day as real_sync_day
+        d = _daemon(tmp_path)
+        captured = {}
+        monkeypatch.setattr("oss_loader.daemon.sync_day",
+                            lambda *a, **k: captured.update(k) or {"status": "completed", "sessions": 1})
+        d._run_merge("20260809", archive=True)
+        assert captured["bwlimit_kbps"] == 102400  # default ceiling
+
+    def test_merge_bwlimit_honors_config(self, tmp_path, monkeypatch):
+        from oss_loader.config import LoaderConfig
+        config = LoaderConfig(work_dir=tmp_path / "work", merged_dir=tmp_path / "merged",
+                              download_bwlimit_day_kbps=3125, download_bwlimit_night_kbps=12800)
+        d = PipelineDaemon(config)
+        captured = {}
+        monkeypatch.setattr("oss_loader.daemon.sync_day",
+                            lambda *a, **k: captured.update(k) or {"status": "completed", "sessions": 1})
+        d._run_merge("20260809", archive=True)
+        assert captured["bwlimit_kbps"] in (3125, 12800)  # ToD pick

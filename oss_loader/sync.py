@@ -67,6 +67,20 @@ def _group_objects_by_user(objects: list[ObjectInfo]) -> list[tuple[str, list[Ob
     return groups
 
 
+def _per_worker_bwlimit(bwlimit_kbps: int, group_count: int, workers: int) -> int:
+    """Split a total download budget across the actual pool.
+
+    Denominator is the POOL SIZE (workers), not the group count: groups
+    are processed in parallel by the pool, so per-worker = total / pool
+    keeps the aggregate cap at the configured value (review F-B: the
+    group-count denominator over-throttled by groups/pool ~17x).
+    """
+    if bwlimit_kbps <= 0:
+        return 0
+    pool = 1 if group_count == 1 else max(1, workers)
+    return bwlimit_kbps // pool
+
+
 def _process_user_group(args: dict) -> dict:
     """One user group's full pipeline, in a worker process.
 
@@ -346,10 +360,10 @@ def sync_day(
             # Stale parts from an interrupted run must not leak into the
             # new output.
             shutil.rmtree(part_dir, ignore_errors=True)
-        # Total bandwidth budget split across the pool: each worker gets
-        # bwlimit/N (approximate total cap; a cross-process shared bucket
-        # would need file-level coordination — review F-B).
-        per_worker_bwlimit = bwlimit_kbps // max(1, len(groups)) if bwlimit_kbps > 0 else 0
+        # Total bandwidth budget split across the actual pool size
+        # (approximate total cap; a cross-process shared bucket would need
+        # file-level coordination — review F-B).
+        per_worker_bwlimit = _per_worker_bwlimit(bwlimit_kbps, len(groups), workers)
         worker_args = [
             {
                 "config": config.model_dump(mode="json"),

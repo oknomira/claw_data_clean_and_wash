@@ -157,6 +157,15 @@ class PipelineDaemon:
             return
         try:
             client = TosClient(self.config)
+            # Bulk downloads (full merge, init backfill) respect the same
+            # time-of-day bandwidth budget as the download tick (F-B
+            # review): night higher, day lower, 0 = unlimited.
+            hour = _now_bj().hour
+            bwlimit = (
+                self.config.download_bwlimit_night_kbps
+                if hour < 8 or hour >= 20
+                else self.config.download_bwlimit_day_kbps
+            )
             summary = sync_day(
                 client,
                 self.config,
@@ -164,10 +173,11 @@ class PipelineDaemon:
                 workers=16,
                 sample=True,
                 archive=archive,
+                bwlimit_kbps=bwlimit,
             )
             logger.info(
-                "merge %s: sessions=%s status=%s",
-                date_str, summary.get("sessions"), summary.get("status"),
+                "merge %s: sessions=%s status=%s (bwlimit=%s KB/s, Beijing %02d:00)",
+                date_str, summary.get("sessions"), summary.get("status"), bwlimit, hour,
             )
             self._last_sync_ok = summary.get("status") in ("completed", "up_to_date")
         except Exception:  # noqa: BLE001
