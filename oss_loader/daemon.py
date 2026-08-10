@@ -308,6 +308,24 @@ class PipelineDaemon:
 
     # ── main loop ────────────────────────────────────────────────────
 
+    def _maybe_init(self) -> None:
+        """Run the full backfill when pending dates exist (init enabled).
+
+        _needs_init() hits TOS (list_objects); a failure at startup must
+        not crash the daemon — skip init and let the normal rhythm's
+        download tick retry on its own.
+        """
+        if self.skip_init:
+            return
+        try:
+            if not self._needs_init():
+                return
+        except Exception:  # noqa: BLE001
+            logger.warning("init check failed (TOS unreachable?) — skipping init, normal rhythm retries")
+            return
+        logger.info("data dirs have pending dates — running full init before the normal rhythm")
+        self._run_init()
+
     def run(self) -> None:
         logger.info(
             "oss-pipeline-daemon started (interval=%smin, full=%s, half=%s%s, probe=%s, rsync=%s)",
@@ -318,9 +336,7 @@ class PipelineDaemon:
             "status & ops:  oss-loader status [--date]  |  logs: %s  |  heartbeat: %s  |  locks: %s  |  scaffold reports: %s",
             "stdout/journald", self.heartbeat_path, self.lock_dir, self.config.work_dir / "reports",
         )
-        if self._needs_init() and not self.skip_init:
-            logger.info("data dirs are empty — running full init before the normal rhythm")
-            self._run_init()
+        self._maybe_init()
         while not self._shutdown:
             now = _now_bj()
             try:

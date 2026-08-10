@@ -204,3 +204,39 @@ class TestInitBackfill:
                             lambda path, sample_size: calls.update(path=str(path)) or fake)
         d._run_probe()
         assert "20260809.jsonl" in calls["path"]  # yesterday (2026-08-10 minus 1)
+
+
+class TestMaybeInit:
+    """Startup init must survive TOS unavailability (no crash)."""
+
+    def test_tos_failure_skips_init(self, tmp_path, monkeypatch):
+        d = _daemon(tmp_path)
+        monkeypatch.setattr(d, "_needs_init",
+                            lambda: (_ for _ in ()).throw(RuntimeError("TOS down")))
+        calls = []
+        monkeypatch.setattr(d, "_run_init", lambda: calls.append(1))
+        d._maybe_init()  # must not raise
+        assert calls == []
+
+    def test_pending_runs_init(self, tmp_path, monkeypatch):
+        d = _daemon(tmp_path)
+        monkeypatch.setattr(d, "_needs_init", lambda: True)
+        calls = []
+        monkeypatch.setattr(d, "_run_init", lambda: calls.append(1))
+        d._maybe_init()
+        assert calls == [1]
+
+    def test_no_pending_skips_init(self, tmp_path, monkeypatch):
+        d = _daemon(tmp_path)
+        monkeypatch.setattr(d, "_needs_init", lambda: False)
+        calls = []
+        monkeypatch.setattr(d, "_run_init", lambda: calls.append(1))
+        d._maybe_init()
+        assert calls == []
+
+    def test_skip_init_flag(self, tmp_path, monkeypatch):
+        d = _daemon(tmp_path, skip_init=True)
+        calls = []
+        monkeypatch.setattr(d, "_run_init", lambda: calls.append(1))
+        d._maybe_init()
+        assert calls == []
