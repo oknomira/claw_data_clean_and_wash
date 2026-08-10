@@ -29,13 +29,16 @@ def cli(ctx):
 @click.option("--bucket", default=None, help="Bucket name (default: prod-chat-api-log)")
 @click.option("--ak", default=None, help="Access Key ID")
 @click.option("--sk", default=None, help="Secret Access Key")
+@click.option("--scaffold-llm-endpoint", default=None, help="Scaffold-discovery LLM base URL (OpenAI-compatible)")
+@click.option("--scaffold-llm-model", default=None, help="Scaffold-discovery LLM model id")
+@click.option("--scaffold-llm-key", default=None, help="Scaffold-discovery LLM API key")
 @click.option("--show", is_flag=True, help="Show current config (secrets redacted)")
-def config(endpoint, region, bucket, ak, sk, show):
+def config(endpoint, region, bucket, ak, sk, scaffold_llm_endpoint, scaffold_llm_model, scaffold_llm_key, show):
     """View or update TOS connection config (stored at ~/.oss_loader/config)."""
     cfg = LoaderConfig.load()
     if show:
         for field, value in cfg.model_dump().items():
-            if field in ("ak", "sk") and value:
+            if field in ("ak", "sk", "scaffold_llm_api_key") and value:
                 value = value[:6] + "***" + value[-4:]
             click.echo(f"{field} = {value}")
         return
@@ -45,10 +48,13 @@ def config(endpoint, region, bucket, ak, sk, show):
         "bucket": bucket,
         "ak": ak,
         "sk": sk,
+        "scaffold_llm_baseurl": scaffold_llm_endpoint,
+        "scaffold_llm_model": scaffold_llm_model,
+        "scaffold_llm_api_key": scaffold_llm_key,
     }
     changed = {k: v for k, v in updates.items() if v is not None}
     if not changed:
-        click.echo("Nothing to update. Pass --ak/--sk/--endpoint/--bucket to set values.")
+        click.echo("Nothing to update. Pass --ak/--sk/--endpoint/--bucket or --scaffold-llm-* to set values.")
         return
     cfg = cfg.model_copy(update=changed)
     cfg.save()
