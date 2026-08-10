@@ -34,6 +34,14 @@ class LoaderConfig(BaseModel):
     archive_dir: Path = Field(default_factory=lambda: Path.cwd() / "archive")
     samples_dir: Path = Field(default_factory=lambda: Path.cwd() / "samples")
     work_dir: Path = Field(default_factory=lambda: Path.cwd() / "work")
+    # LLM access for automated pipelines. The scaffold-discovery LLM is
+    # SEPARATE from the main pipeline's LLM (round-feedback etc. use
+    # LLM_ENDPOINT/LLM_MODEL_ID/LLM_API_KEY per CLAUDE.md): scaffold
+    # classification has its own endpoint/model/key so the two never
+    # share a model.
+    scaffold_llm_baseurl: str = ""
+    scaffold_llm_model: str = ""
+    scaffold_llm_api_key: str = ""
 
     def has_credentials(self) -> bool:
         return bool(self.ak and self.sk)
@@ -65,6 +73,9 @@ class LoaderConfig(BaseModel):
             "bucket": "TOS_BUCKET",
             "ak": "TOS_AK",
             "sk": "TOS_SK",
+            "scaffold_llm_baseurl": "SCAFFOLD_LLM_ENDPOINT",
+            "scaffold_llm_model": "SCAFFOLD_LLM_MODEL_ID",
+            "scaffold_llm_api_key": "SCAFFOLD_LLM_API_KEY",
         }
         for field, env_name in env_map.items():
             value = os.getenv(env_name)

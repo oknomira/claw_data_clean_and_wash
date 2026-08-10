@@ -270,6 +270,23 @@ class PipelineDaemon:
                 "probe: %d snapshots, known %d scaffolds, %d unknown templates → %s",
                 result["sampled"], len(result["known"]), len(result["unknown_templates"]), report_path,
             )
+            # Automated discovery when the dedicated scaffold LLM is
+            # configured: LLM proposes new scaffolds, code applies them
+            # additively. Without it the probe report stays for the
+            # scaffold-probe skill (human/LLM review).
+            if self.config.scaffold_llm_baseurl and self.config.scaffold_llm_model:
+                try:
+                    from oss_loader.scaffold_llm import run_pipeline
+
+                    merge_report = run_pipeline(self.config, report_path)
+                    logger.info(
+                        "probe pipeline: +%d scaffolds added, %d skipped, %d rejected",
+                        len(merge_report.get("added", [])),
+                        len(merge_report.get("skipped", [])),
+                        len(merge_report.get("rejected", [])),
+                    )
+                except Exception:  # noqa: BLE001 - report stays for manual review
+                    logger.exception("scaffold LLM pipeline failed (probe report kept)")
         except Exception:  # noqa: BLE001
             logger.exception("probe failed")
         finally:

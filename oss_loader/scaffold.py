@@ -57,18 +57,53 @@ SCAFFOLDS: list[tuple[str, tuple[str, ...]]] = [
 # lumped into an "(other templates)" bucket).
 UNKNOWN_REPORT = 15
 
+# Extra scaffold entries merged by the automated LLM pipeline (scaffold_llm).
+# The LLM proposes, code applies — STRICTLY additive: this file is appended
+# to only, never edited in place by the pipeline; source SCAFFOLDS is never
+# modified. Path relative to work_dir.
+EXTRA_SCAFFOLDS_FILE = "scaffolds_extra.json"
 
-def detect_scaffold(system_prompt: str) -> str:
+_extra_scaffolds: list[tuple[str, tuple[str, ...]]] | None = None
+
+
+def load_extra_scaffolds(work_dir: Path) -> list[tuple[str, tuple[str, ...]]]:
+    """Read the additive extra-scaffold table (empty when absent)."""
+    path = Path(work_dir) / EXTRA_SCAFFOLDS_FILE
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return []
+    entries = []
+    for item in data.get("scaffolds", []):
+        name = item.get("name", "")
+        patterns = tuple(p for p in item.get("patterns", []) if isinstance(p, str) and p)
+        if name and patterns:
+            entries.append((name, patterns))
+    return entries
+
+
+def _all_scaffolds(work_dir: Path | None) -> list[tuple[str, tuple[str, ...]]]:
+    """Source table + additive extra table (extra wins on name conflict)."""
+    table = list(SCAFFOLDS)
+    if work_dir is not None:
+        table.extend(load_extra_scaffolds(work_dir))
+    return table
+
+
+def detect_scaffold(system_prompt: str, work_dir: Path | None = None) -> str:
     """Match the system prompt's template head to a known scaffold name.
 
     Returns "" when the prompt is empty or no scaffold is recognized
     (domain falls back to GeneralAgent-if-tools / single-multi turn;
-    see to_unisound_record).
+    see to_unisound_record). When work_dir is given, the additive extra
+    table (LLM pipeline output) is consulted too.
     """
     if not system_prompt:
         return ""
     head = system_prompt[:HEAD_CHARS]
-    for name, patterns in SCAFFOLDS:
+    for name, patterns in _all_scaffolds(work_dir):
         for pattern in patterns:
             if pattern in head:
                 return name

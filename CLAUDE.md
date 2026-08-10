@@ -79,6 +79,33 @@ oss-loader daemon                       # 常驻调度（下载轮询 30min + �
 - **输出格式 v260807**（data_format_unisound.txt 更新）：`domain` = scaffold 或 tools 非空 → `GeneralAgent`，否则按轮数 `单轮`/`多轮`；`Chosen` = **字典** `{effort: 答案键}`（effort 空用 `default`，答案键=`Model@effort`/`Model@default` 且必须在 dialog[-1] 出现）；`Rejected` = 答案键字符串；`task_describe` = `<最后轮模型>-api_log`（英文 query 加 `-en`）。
 - 运行时目录（download/merged/samples/archive/work/）已 gitignore；sync 单实例锁（work/sync.lock）+ 生产 merged 原子备份（.bak）；sync 跨 user 组并行（`--workers`=进程池大小），worker 写分片（work/parts/）主进程按序合并——内存有界 + 输出确定性；**TaskLock**（work/task_lock/，daemon 各任务防重入：原子 O_EXCL 锁文件 + 超时过期抢占，PV 上 flock 不可靠的替代）。
 
+### oss_loader 配置（`~/.oss_loader/config`，0600；env 覆盖）
+
+模板（`oss-loader config --ak ... --sk ...` 可生成，或手写）：
+
+```json
+{
+  "endpoint": "tos-cn-shanghai.volces.com",
+  "region": "cn-shanghai",
+  "bucket": "prod-chat-api-log",
+  "ak": "...",
+  "sk": "...",
+  "download_dir": "./download",
+  "merged_dir": "./merged",
+  "archive_dir": "./archive",
+  "samples_dir": "./samples",
+  "work_dir": "./work",
+  "scaffold_llm_baseurl": "http://<llm-host>/v1",
+  "scaffold_llm_model": "<model>",
+  "scaffold_llm_api_key": "<key>"
+}
+```
+
+- 文件位于 `~/.oss_loader/`（**非项目路径**，镜像打包天然不含凭据）；目录字段可省略用默认（`./download` 等，相对 cwd）。
+- **env 覆盖优先级高于文件**：`TOS_ENDPOINT/TOS_REGION/TOS_BUCKET/TOS_AK/TOS_SK` + `SCAFFOLD_LLM_ENDPOINT/SCAFFOLD_LLM_MODEL_ID/SCAFFOLD_LLM_API_KEY`。
+- **scaffold 发现用独立 LLM**（`SCAFFOLD_LLM_*`），与主 pipeline 的 LLM（`LLM_ENDPOINT/LLM_MODEL_ID/LLM_API_KEY`，round-feedback 等用）**分离**，两者模型可不同。
+- 容器部署时挂载：`-v $HOME/.oss_loader:/root/.oss_loader`（或全部用 env 注入）。
+
 # oss_loader 运行视角（本地调试 / 本地服务 / 容器部署）
 
 ## 本地调试运行（日常开发）

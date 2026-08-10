@@ -432,3 +432,26 @@ bash scripts/validate_pipeline_100.sh
 - `docs/autoprocess_imcremental_data_pipeline_plan.md`
 - `docs/unisound-export-migration-plan.md`
 - `docs/unisound-export-test-notes.md`
+
+## 八月阶段：OSS 数据接入（oss-loader）
+
+独立 CLI（`oss-loader`）对接火山 TOS 数据源：下载 → 重建 → 聚类合并 → 归档 → rsync 同步。设计与部署见 `docs/phase_august/`（deployment-design.md 含续接清单）。
+
+**配置**：`~/.oss_loader/config`（0600，**非项目路径**，镜像打包天然不含凭据）：
+
+```json
+{
+  "endpoint": "tos-cn-shanghai.volces.com",
+  "region": "cn-shanghai",
+  "bucket": "prod-chat-api-log",
+  "ak": "...",
+  "sk": "...",
+  "scaffold_llm_baseurl": "http://<llm-host>/v1",
+  "scaffold_llm_model": "<model>",
+  "scaffold_llm_api_key": "<key>"
+}
+```
+
+- env 覆盖：`TOS_AK/TOS_SK/TOS_ENDPOINT/TOS_BUCKET` + `SCAFFOLD_LLM_ENDPOINT/SCAFFOLD_LLM_MODEL_ID/SCAFFOLD_LLM_API_KEY`（scaffold 发现专用 LLM，与主 pipeline 的 `LLM_ENDPOINT/LLM_MODEL_ID/LLM_API_KEY` 分离）
+- **容器部署挂载**：`-v $HOME/.oss_loader:/root/.oss_loader`（config 挂载进容器），或全部用 env 注入；数据目录挂 PV（`/app/download` 等）
+- 常用命令：`oss-loader sync --date YYYYMMDD [--force] [--archive]` / `oss-loader daemon`（常驻调度）/ `oss-loader status` / `scripts/speed_test_oss.py`（选部署机测速）

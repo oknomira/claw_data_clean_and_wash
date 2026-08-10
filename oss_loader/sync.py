@@ -160,7 +160,7 @@ def _process_user_group(args: dict) -> dict:
             if latest.messages is None:
                 latest.messages = _reload_messages(raw_dir, latest.key)
             merged = merge_session(chain)
-            record = to_unisound_record(merged)
+            record = to_unisound_record(merged, work_dir=config.work_dir)
             if not record["dialog"]:
                 # Unisound requires dialog non-empty; skip degenerate sessions.
                 logger.warning(

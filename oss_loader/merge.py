@@ -728,8 +728,12 @@ def _find_assistant_index(
 # ── Unisound serialization (v260804) ─────────────────────────────────
 
 
-def to_unisound_record(session: MergedSession) -> dict[str, Any]:
-    """Serialize a merged session into one Unisound-format record."""
+def to_unisound_record(session: MergedSession, work_dir: Path | None = None) -> dict[str, Any]:
+    """Serialize a merged session into one Unisound-format record.
+
+    work_dir enables the additive extra-scaffold table (automated LLM
+    pipeline output); None uses only the source SCAFFOLDS table.
+    """
     dialog = _build_dialog(session)
     query_text = ""
     for m in reversed(session.messages):
@@ -744,7 +748,7 @@ def to_unisound_record(session: MergedSession) -> dict[str, Any]:
     # structured scaffold field; the name comes from the system prompt's
     # template head. query_source has no source field to extract from, so
     # it stays empty.
-    scaffold = detect_scaffold(session.system_prompt)
+    scaffold = detect_scaffold(session.system_prompt, work_dir)
     # Chosen/Rejected carry the LAST turn's model and reasoning effort
     # (format spec :42, review reasoning_effort 2026-08-06): Model@effort
     # when a level was extracted, Model@default otherwise (user decision B).
