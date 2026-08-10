@@ -10,10 +10,10 @@ dir (PV in container deployments) so all processes/containers see them.
 
 - download: every --download-interval-min (default 30) fetch TODAY's
   (Beijing) increment; checkpointed, repeated polls are cheap no-ops
-- init: on startup, when the data dirs are EMPTY (fresh deployment), run a
-  full backfill first — per-day download+merge+archive for every TOS date
-  (idempotent via markers, resumes after interruption) before entering the
-  normal rhythm; --skip-init disables
+- init: on startup, backfill every TOS date lacking a merged output
+  (fresh deployment or an interrupted backfill) — per-day
+  download+merge+archive, idempotent, resumes from the pending backlog
+  before entering the normal rhythm; --skip-init disables
 - scaffold probe: runs right AFTER the full merge succeeds (the merge
   backfills yesterday's tail objects, making the raw data complete) —
   scans raw snapshots for known scaffolds and unknown template
@@ -196,16 +196,17 @@ class PipelineDaemon:
     # ── full init (fresh deployment) ─────────────────────────────────
 
     def _needs_init(self) -> bool:
-        """True when the merged dir holds no records (fresh deployment)."""
-        return not any(self.config.merged_dir.glob("*.jsonl"))
+        """True when TOS has dates with no merged output yet (fresh
+        deployment or an interrupted backfill).
 
-    def _run_init(self) -> None:
-        """Backfill every TOS date: per-day download+merge+archive.
-
-        Idempotent (processed markers) — an interrupted init resumes on
-        the next start. Runs before the normal rhythm and blocks it (the
-        download stream is the bottleneck anyway).
+        The old check (merged dir empty) broke both the loop (one day
+        backfilled → dir non-empty → stop) and resume (restart with a
+        non-empty dir never re-entered init) — review finding F1.
         """
+        return bool(self._pending_init_dates())
+
+    def _pending_init_dates(self) -> list[str]:
+        """TOS dates lacking a merged/<date>.jsonl (backfill backlog)."""
         client = TosClient(self.config)
         _, prefixes = client.list_objects(DATA_ROOT + "/", delimiter="/", limit=1000)
         dates = sorted(
@@ -213,19 +214,33 @@ class PipelineDaemon:
             for p in prefixes
             if p.rstrip("/").endswith("/") and p.rstrip("/").rsplit("/", 1)[-1].isdigit()
         )
-        logger.info("init: %d TOS dates to backfill: %s .. %s", len(dates), dates[0] if dates else "-", dates[-1] if dates else "-")
+        return [d for d in dates if not (self.config.merged_dir / f"{d}.jsonl").exists()]
+
+    def _run_init(self) -> None:
+        """Backfill every pending TOS date: per-day download+merge+archive.
+
+        Idempotent (per-day processed markers / merged file presence) —
+        an interrupted init resumes on the next start from the pending
+        backlog. Runs before the normal rhythm and blocks it (the
+        download stream is the bottleneck anyway).
+        """
+        dates = self._pending_init_dates()
+        logger.info(
+            "init: %d TOS dates to backfill: %s .. %s",
+            len(dates), dates[0] if dates else "-", dates[-1] if dates else "-",
+        )
+        if not dates:
+            logger.info("init: nothing to backfill")
+            return
         lock = TaskLock(self.lock_dir / "init.lock", 90 * 3600, "init")
         if not lock.try_acquire():
             logger.warning("init skipped: another init is running")
             return
         try:
             for date in dates:
-                if not self._needs_init():
-                    logger.info("init: merged no longer empty, stopping backfill")
-                    break
                 logger.info("init: backfilling %s", date)
                 self._run_merge(date, archive=True)
-            logger.info("init: backfill complete")
+            logger.info("init: backfill complete (%d dates)", len(dates))
         finally:
             lock.release()
 
@@ -242,19 +257,18 @@ class PipelineDaemon:
             logger.info("probe skipped: another probe is running")
             return
         try:
-            from oss_loader.scaffold import probe_scaffolds
+            from oss_loader.scaffold import probe_merged
 
-            # Probe the most recent day with raw snapshots (runs before
-            # the full merge, which processes yesterday's data).
-            dates = sorted(
-                (p.name for p in self.config.download_dir.glob("*") if p.is_dir() and p.name.isdigit()),
-                reverse=True,
-            )
-            raw_dir = self.config.download_dir / dates[0] if dates else None
-            if raw_dir is None:
-                logger.info("probe: no raw snapshots downloaded yet")
+            # Probe the merged file of YESTERDAY (the day just merged):
+            # the merge archived the raw snapshots away, so download/<date>
+            # would sample an incomplete day (review finding F2); the
+            # merged file holds the same system prompts and is complete.
+            yesterday = (_now_bj() - timedelta(days=1)).strftime("%Y%m%d")
+            merged_path = self.config.merged_dir / f"{yesterday}.jsonl"
+            if not merged_path.exists():
+                logger.info("probe: no merged file for %s yet", yesterday)
                 return
-            result = probe_scaffolds(raw_dir, sample_size=500)
+            result = probe_merged(merged_path, sample_size=500)
             report_dir = self.config.work_dir / "reports"
             report_dir.mkdir(parents=True, exist_ok=True)
             report = {

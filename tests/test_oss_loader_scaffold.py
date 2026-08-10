@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from oss_loader.scaffold import detect_scaffold, extract_system_prompt, probe_scaffolds
+from oss_loader.scaffold import detect_scaffold, extract_system_prompt, load_extra_scaffolds, probe_merged, probe_scaffolds
 
 OPENCLAW_SYS = (
     "You are a personal assistant running inside OpenClaw.  ## Tooling Tool"
@@ -125,3 +125,49 @@ class TestExtractSystemPrompt:
         }
         snap = parse_snapshot("k", payload)
         assert snap.system_prompt == "You are a personal assistant running inside OpenClaw. X"
+
+
+class TestProbeMerged:
+    """F2: probe from the merged JSONL (archive-safe source)."""
+
+    def test_distribution_from_merged(self, tmp_path):
+        merged = tmp_path / "20260804.jsonl"
+        lines = [
+            {"system_prompt": "You are a personal assistant running inside OpenClaw. X", "id": "a"},
+            {"system_prompt": "You are a personal assistant running inside OpenClaw. Y", "id": "b"},
+            {"system_prompt": "三级医疗机构中药处方质控医师，严格按指定格式输出", "id": "c"},
+            {"system_prompt": "", "id": "d"},
+        ]
+        merged.write_text("\n".join(json.dumps(l, ensure_ascii=False) for l in lines), encoding="utf-8")
+        result = probe_merged(merged, sample_size=10)
+        assert result["sampled"] == 4
+        assert result["known"]["OpenClaw"] == 2
+        assert "(no system prompt)" in result["unknown_templates"]
+        # business prompt stays unknown (not a scaffold)
+        assert any("三级医疗机构" in h for h in result["unknown_templates"])
+
+    def test_missing_file_raises(self, tmp_path):
+        with pytest.raises(FileNotFoundError):
+            probe_merged(tmp_path / "nope.jsonl")
+
+
+class TestExtraTableCache:
+    """F3: extra table cached by mtime, refreshed on write."""
+
+    def test_cache_refresh_on_mtime_change(self, tmp_path):
+        extra = tmp_path / "work" / "scaffolds_extra.json"
+        extra.parent.mkdir(parents=True)
+        extra.write_text(json.dumps({"scaffolds": [
+            {"name": "A", "patterns": ["You are A, a coding agent"]}]}), encoding="utf-8")
+        first = load_extra_scaffolds(tmp_path / "work")
+        assert first[0][0] == "A"
+        # same mtime → cached (same object)
+        assert load_extra_scaffolds(tmp_path / "work") is first
+        # rewrite → mtime changes → reloaded
+        import time
+        time.sleep(0.01)
+        extra.write_text(json.dumps({"scaffolds": [
+            {"name": "A", "patterns": ["You are A, a coding agent"]},
+            {"name": "B", "patterns": ["You are B, another coding agent"]}]}), encoding="utf-8")
+        second = load_extra_scaffolds(tmp_path / "work")
+        assert [n for n, _ in second] == ["A", "B"]

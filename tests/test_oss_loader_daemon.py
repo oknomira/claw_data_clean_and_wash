@@ -128,18 +128,14 @@ class TestTick:
 
 
 class TestInitAndProbe:
-    def test_needs_init_empty_merged(self, tmp_path):
+    def test_needs_init_empty_merged(self, tmp_path, monkeypatch):
         d = _daemon(tmp_path)
+        monkeypatch.setattr(d, "_pending_init_dates", lambda: ["20260730"])
         assert d._needs_init() is True
 
-    def test_needs_init_false_with_merged(self, tmp_path):
-        merged = tmp_path / "work" / ".." / "merged"
-        # _daemon puts work_dir=tmp_path/work; merged dir defaults to cwd/merged
-        from oss_loader.config import LoaderConfig
-        config = LoaderConfig(work_dir=tmp_path / "work", merged_dir=tmp_path / "merged")
-        (tmp_path / "merged").mkdir(parents=True)
-        (tmp_path / "merged" / "20260804.jsonl").write_text("{}\n", encoding="utf-8")
-        d = PipelineDaemon(config)
+    def test_needs_init_false_with_no_pending(self, tmp_path, monkeypatch):
+        d = _daemon(tmp_path)
+        monkeypatch.setattr(d, "_pending_init_dates", lambda: [])
         assert d._needs_init() is False
 
     def test_probe_runs_after_merge_success(self, tmp_path, monkeypatch):
@@ -167,3 +163,44 @@ class TestInitAndProbe:
         d._last_merge_full = _bj(2026, 8, 7, 2, 0)  # already merged this morning
         d._tick(_bj(2026, 8, 7, 12, 0))
         assert calls == []
+
+
+class TestInitBackfill:
+    """F1: init must backfill EVERY pending date, not stop after one."""
+
+    def test_backfills_all_pending_dates(self, tmp_path, monkeypatch):
+        d = _daemon(tmp_path)
+        merges = []
+        monkeypatch.setattr(d, "_pending_init_dates",
+                            lambda: ["20260730", "20260731", "20260801"])
+        monkeypatch.setattr(d, "_run_merge",
+                            lambda date_str, archive: merges.append((date_str, archive)))
+        d._run_init()
+        assert merges == [("20260730", True), ("20260731", True), ("20260801", True)]
+
+    def test_needs_init_reflects_pending(self, tmp_path, monkeypatch):
+        d = _daemon(tmp_path)
+        monkeypatch.setattr(d, "_pending_init_dates", lambda: ["20260730"])
+        assert d._needs_init() is True
+        monkeypatch.setattr(d, "_pending_init_dates", lambda: [])
+        assert d._needs_init() is False
+
+    def test_run_init_nothing_pending(self, tmp_path, monkeypatch):
+        d = _daemon(tmp_path)
+        calls = []
+        monkeypatch.setattr(d, "_pending_init_dates", lambda: [])
+        monkeypatch.setattr(d, "_run_merge", lambda *a, **k: calls.append(1))
+        d._run_init()
+        assert calls == []
+
+    def test_probe_reads_yesterdays_merged(self, tmp_path, monkeypatch):
+        """F2: probe source = merged/<yesterday>.jsonl (archive-safe)."""
+        d = _daemon(tmp_path)
+        (tmp_path / "merged").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "merged" / "20260809.jsonl").write_text("{}\n", encoding="utf-8")
+        calls = {}
+        fake = {"sampled": 10, "known": {"OpenClaw": 5}, "unknown_templates": {}, "system_gap": 0}
+        monkeypatch.setattr("oss_loader.scaffold.probe_merged",
+                            lambda path, sample_size: calls.update(path=str(path)) or fake)
+        d._run_probe()
+        assert "20260809.jsonl" in calls["path"]  # yesterday (2026-08-10 minus 1)

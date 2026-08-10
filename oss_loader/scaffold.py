@@ -63,17 +63,27 @@ UNKNOWN_REPORT = 15
 # modified. Path relative to work_dir.
 EXTRA_SCAFFOLDS_FILE = "scaffolds_extra.json"
 
-_extra_scaffolds: list[tuple[str, tuple[str, ...]]] | None = None
+# (mtime, entries) cache: detect_scaffold runs per session (~36k/full
+# rebuild); re-reading+parsing the extra table every call is wasteful.
+# Invalidated by file mtime (the LLM merge rewrites the file).
+_extra_cache: tuple[float, list[tuple[str, tuple[str, ...]]]] | None = None
 
 
 def load_extra_scaffolds(work_dir: Path) -> list[tuple[str, tuple[str, ...]]]:
-    """Read the additive extra-scaffold table (empty when absent)."""
+    """Read the additive extra-scaffold table (empty when absent), cached
+    by file mtime."""
+    global _extra_cache
     path = Path(work_dir) / EXTRA_SCAFFOLDS_FILE
-    if not path.exists():
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
         return []
+    if _extra_cache is not None and _extra_cache[0] == mtime:
+        return _extra_cache[1]
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
+        _extra_cache = (mtime, [])
         return []
     entries = []
     for item in data.get("scaffolds", []):
@@ -81,6 +91,7 @@ def load_extra_scaffolds(work_dir: Path) -> list[tuple[str, tuple[str, ...]]]:
         patterns = tuple(p for p in item.get("patterns", []) if isinstance(p, str) and p)
         if name and patterns:
             entries.append((name, patterns))
+    _extra_cache = (mtime, entries)
     return entries
 
 
@@ -202,6 +213,12 @@ def probe_scaffolds(raw_dir: Path, *, sample_size: int = 500, seed: int = 42) ->
             head_line = sys_text.splitlines()[0][:80] or sys_text[:80]
             unknown[head_line] += 1
 
+    return _summarize_probe(selected, known, unknown, system_gap)
+
+
+def _summarize_probe(
+    selected: list, known: Counter, unknown: Counter, system_gap: int
+) -> dict:
     unknown_items = unknown.most_common(UNKNOWN_REPORT)
     other_count = len(unknown) - len(unknown_items)
     if other_count > 0:
@@ -212,3 +229,38 @@ def probe_scaffolds(raw_dir: Path, *, sample_size: int = 500, seed: int = 42) ->
         "unknown_templates": dict(unknown_items),
         "system_gap": system_gap,
     }
+
+
+def probe_merged(merged_path: Path, *, sample_size: int = 500, seed: int = 42) -> dict:
+    """Probe scaffold templates from a merged JSONL's system_prompt field.
+
+    The full merge archives the raw snapshots away, so probing
+    download/<date>/ afterwards samples an incomplete day (review finding
+    F2). The merged file holds the same system prompts and is complete —
+    this is the daemon's probe source.
+    """
+    if not merged_path.exists():
+        raise FileNotFoundError(f"no merged file: {merged_path}")
+    with open(merged_path, encoding="utf-8") as f:
+        lines = f.readlines()
+    rng = random.Random(seed)
+    selected = rng.sample(lines, min(sample_size, len(lines)))
+
+    known: Counter = Counter()
+    unknown: Counter = Counter()
+    for line in selected:
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        sys_text = record.get("system_prompt") or ""
+        if not sys_text:
+            unknown["(no system prompt)"] += 1
+            continue
+        scaffold = detect_scaffold(sys_text)
+        if scaffold:
+            known[scaffold] += 1
+        else:
+            head_line = sys_text.splitlines()[0][:80] or sys_text[:80]
+            unknown[head_line] += 1
+    return _summarize_probe(selected, known, unknown, 0)
