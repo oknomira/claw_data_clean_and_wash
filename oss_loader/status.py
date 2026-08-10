@@ -67,6 +67,17 @@ def status_report(config: LoaderConfig, date_str: str | None = None) -> list[dic
 
 # ── daemon / pipeline overview ───────────────────────────────────────
 
+# TaskLock TTLs (seconds) — mirrors daemon.py's max_duration per task, so
+# a crashed task's leftover lock is reported as stale instead of an
+# endlessly-growing "running task".
+TASK_TTL_SECONDS = {
+    "download": 10 * 3600,
+    "merge": 3 * 3600,
+    "sync": 14 * 3600,
+    "probe": 2 * 3600,
+    "init": 90 * 3600,
+}
+
 
 def daemon_status(config) -> dict:
     """One-glance pipeline overview: daemon heartbeat, running tasks,
@@ -92,9 +103,15 @@ def daemon_status(config) -> dict:
                 entry["start"] = time.strftime(
                     "%Y-%m-%d %H:%M:%S", time.localtime(float(data.get("start", 0)))
                 )
-                entry["age_minutes"] = int((time.time() - float(data.get("start", 0))) / 60)
+                age = time.time() - float(data.get("start", 0))
+                entry["age_minutes"] = int(age / 60)
+                # a lock older than its task's TTL is a crash leftover,
+                # not a running task (stale takeover applies)
+                ttl = TASK_TTL_SECONDS.get(entry["task"])
+                entry["stale"] = bool(ttl) and age > ttl
             except (OSError, ValueError, json.JSONDecodeError):
                 entry["age_minutes"] = None
+                entry["stale"] = False
             tasks.append(entry)
 
     scaffold = {"probe_report": None, "extra_scaffolds": None}

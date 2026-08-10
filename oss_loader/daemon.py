@@ -36,6 +36,7 @@ import logging
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -105,6 +106,7 @@ class PipelineDaemon:
         self._last_probe: datetime | None = None
         self._last_sync_ok: bool = False
         self._shutdown = False
+        self._heartbeat_interval = 15  # seconds; see _heartbeat_loop
 
     # ── task runners ─────────────────────────────────────────────────
 
@@ -306,6 +308,24 @@ class PipelineDaemon:
         finally:
             lock.release()
 
+    # ── heartbeat (dedicated thread) ─────────────────────────────────
+
+    def _heartbeat_loop(self) -> None:
+        """Write the heartbeat every ~15s on a dedicated thread.
+
+        The main loop blocks for minutes to hours inside merge/init/rsync;
+        writing the heartbeat there made the container HEALTHCHECK and
+        `oss-loader status` report stale during every long task (review:
+        single-threaded heartbeat conflict). This thread is independent of
+        those blocking tasks.
+        """
+        while not self._shutdown:
+            try:
+                self.heartbeat_path.write_text(_now_bj().isoformat(), encoding="utf-8")
+            except OSError:
+                pass
+            time.sleep(self._heartbeat_interval)
+
     # ── main loop ────────────────────────────────────────────────────
 
     def _maybe_init(self) -> None:
@@ -333,14 +353,14 @@ class PipelineDaemon:
             " enabled" if self.merge_half else " disabled", self.rsync_target or "off",
         )
         logger.info(
-            "status & ops:  oss-loader status [--date]  |  logs: %s  |  heartbeat: %s  |  locks: %s  |  scaffold reports: %s",
+            "status & ops:  oss-loader status [--date]  |  oss-loader health  |  logs: %s  |  heartbeat: %s  |  locks: %s  |  scaffold reports: %s",
             "stdout/journald", self.heartbeat_path, self.lock_dir, self.config.work_dir / "reports",
         )
+        threading.Thread(target=self._heartbeat_loop, name="heartbeat", daemon=True).start()
         self._maybe_init()
         while not self._shutdown:
             now = _now_bj()
             try:
-                self.heartbeat_path.write_text(now.isoformat(), encoding="utf-8")
                 self._tick(now)
             except Exception:  # noqa: BLE001 - daemon must survive any tick failure
                 logger.exception("tick failed")

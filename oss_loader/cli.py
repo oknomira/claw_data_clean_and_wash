@@ -262,6 +262,28 @@ def archive(ctx, date_str, keep):
         click.echo(f"  {key} = {value}")
 
 
+# ── health ───────────────────────────────────────────────────────────
+
+
+@cli.command()
+def health():
+    """Container HEALTHCHECK probe: exit 0 when the daemon heartbeat is fresh.
+
+    Reads the config like the daemon does (no credentials required) so a
+    work_dir on a PV is honored — the Dockerfile healthcheck delegates
+    here instead of hardcoding a path.
+    """
+    from oss_loader.status import daemon_status
+
+    cfg = LoaderConfig.load()
+    ov = daemon_status(cfg)
+    if ov["heartbeat"]["alive"]:
+        click.echo(f"healthy (heartbeat {ov['heartbeat']['age_seconds']}s ago)")
+        sys.exit(0)
+    click.echo("unhealthy (daemon heartbeat stale or missing)", err=True)
+    sys.exit(1)
+
+
 # ── probe ────────────────────────────────────────────────────────────
 
 
@@ -366,7 +388,8 @@ def status(ctx, date_str):
     if ov["tasks"]:
         for task in ov["tasks"]:
             age = f"{task['age_minutes']}min" if task["age_minutes"] is not None else "?"
-            click.echo(f"  task running: {task['task']} (pid {task['pid']}, {age})")
+            stale = " [STALE: crash leftover]" if task.get("stale") else ""
+            click.echo(f"  task running: {task['task']} (pid {task['pid']}, {age}){stale}")
     else:
         click.echo("  tasks: none running")
     if ov["scaffold"]["probe_report"]:

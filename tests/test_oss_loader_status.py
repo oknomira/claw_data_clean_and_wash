@@ -62,3 +62,33 @@ class TestDaemonStatus:
         assert ov["scaffold"]["probe_report"]["known"] == 1
         assert ov["scaffold"]["extra_scaffolds"] == 1
         assert ov["latest_merged"] == "20260809"
+
+
+class TestStaleLock:
+    def test_lock_beyond_ttl_marked_stale(self, tmp_path):
+        from oss_loader.status import daemon_status
+        import json as _j
+        import os, time as _t
+        cfg = TestDaemonStatus()._config(tmp_path)
+        work = tmp_path / "work"
+        (work / "task_lock").mkdir(parents=True)
+        lock = work / "task_lock" / "merge.lock"  # TTL 3h
+        lock.write_text(_j.dumps({"pid": 1, "start": _t.time() - 4 * 3600, "token": "t", "task": "merge"}),
+                        encoding="utf-8")
+        ov = daemon_status(cfg)
+        assert ov["tasks"][0]["stale"] is True
+        assert ov["tasks"][0]["age_minutes"] >= 240
+
+    def test_fresh_lock_not_stale(self, tmp_path):
+        from oss_loader.status import daemon_status
+        import json as _j
+        import time as _t
+        cfg = TestDaemonStatus()._config(tmp_path)
+        work = tmp_path / "work"
+        (work / "task_lock").mkdir(parents=True)
+        (work / "task_lock" / "download.lock").write_text(
+            _j.dumps({"pid": 1, "start": _t.time() - 60, "token": "t", "task": "download"}),
+            encoding="utf-8",
+        )
+        ov = daemon_status(cfg)
+        assert ov["tasks"][0]["stale"] is False
