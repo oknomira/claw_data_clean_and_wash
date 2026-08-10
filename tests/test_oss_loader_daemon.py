@@ -240,3 +240,20 @@ class TestMaybeInit:
         monkeypatch.setattr(d, "_run_init", lambda: calls.append(1))
         d._maybe_init()
         assert calls == []
+
+
+class TestSyncDayBwlimit:
+    """F-A regression: sync_day accepts bwlimit_kbps (CLI sync path)."""
+
+    def test_sync_day_accepts_bwlimit(self, tmp_path, monkeypatch):
+        from oss_loader.sync import sync_day
+        from oss_loader.config import LoaderConfig
+
+        class _FakeClient:
+            def list_objects(self, prefix, limit):
+                return [], []
+
+        cfg = LoaderConfig(work_dir=tmp_path / "work", merged_dir=tmp_path / "merged",
+                           download_dir=tmp_path / "download")
+        summary = sync_day(_FakeClient(), cfg, "20260101", bwlimit_kbps=1000)
+        assert summary["objects"] == 0

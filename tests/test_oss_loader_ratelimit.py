@@ -51,3 +51,13 @@ class TestTokenBucket:
         total = time.monotonic() - t0
         assert total >= 1.8, f"total too fast: {total:.2f}s (cap multiplied?)"
         assert total <= 3.5, f"total too slow: {total:.2f}s"
+
+
+class TestLowRateSafety:
+    """F-C: capacity >= one chunk even for tiny rates — no infinite spin."""
+
+    def test_capacity_at_least_one_chunk(self):
+        bucket = TokenBucket(1 * 1024)  # 1 KB/s ≪ 64 KB chunk
+        assert bucket._capacity >= (1 << 16)
+        # a single chunk consume must be satisfiable (tokens start full)
+        bucket.consume(1 << 16)  # would hang forever before the fix

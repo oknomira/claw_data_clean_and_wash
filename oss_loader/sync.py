@@ -94,6 +94,7 @@ def _process_user_group(args: dict) -> dict:
         raw_dir,
         workers=1,
         checkpoint_dir=config.work_dir / "download_checkpoints",
+        bwlimit_kbps=args.get("bwlimit_kbps", 0),
     )
     timings["download"] = time.perf_counter() - _t
 
@@ -203,6 +204,7 @@ def sync_day(
     archive: bool = False,
     force: bool = False,
     max_parse_errors: int = 5,
+    bwlimit_kbps: int = 0,
 ) -> dict[str, int]:
     """Download one day's snapshots, merge sessions, write merged JSONL.
 
@@ -344,6 +346,10 @@ def sync_day(
             # Stale parts from an interrupted run must not leak into the
             # new output.
             shutil.rmtree(part_dir, ignore_errors=True)
+        # Total bandwidth budget split across the pool: each worker gets
+        # bwlimit/N (approximate total cap; a cross-process shared bucket
+        # would need file-level coordination — review F-B).
+        per_worker_bwlimit = bwlimit_kbps // max(1, len(groups)) if bwlimit_kbps > 0 else 0
         worker_args = [
             {
                 "config": config.model_dump(mode="json"),
@@ -352,6 +358,7 @@ def sync_day(
                 "group_index": index,
                 "part_dir": str(part_dir),
                 "objects": keys,
+                "bwlimit_kbps": per_worker_bwlimit,
             }
             for index, (user_id, keys) in enumerate(groups)
         ]

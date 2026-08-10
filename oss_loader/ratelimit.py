@@ -11,16 +11,24 @@ from __future__ import annotations
 import threading
 import time
 
+# A single consume() call asks for one download chunk (1<<16 bytes);
+# capacity must be >= that or tokens >= n can never hold for slow rates
+# and the worker spins forever (review F-C).
+MIN_CAPACITY = 1 << 16
+
 
 class TokenBucket:
     """Thread-safe token bucket (continuous refill).
 
-    rate_bytes_per_sec <= 0 disables limiting.
+    rate_bytes_per_sec <= 0 disables limiting. Capacity is decoupled from
+    the rate (at least one chunk) so even a tiny rate can always satisfy
+    one consume().
     """
 
     def __init__(self, rate_bytes_per_sec: float) -> None:
         self._rate = float(rate_bytes_per_sec)
-        self._tokens = max(self._rate, 0.0)
+        self._capacity = max(self._rate, MIN_CAPACITY)
+        self._tokens = self._capacity
         self._last = time.monotonic()
         self._lock = threading.Lock()
 
@@ -31,7 +39,7 @@ class TokenBucket:
         while True:
             with self._lock:
                 now = time.monotonic()
-                self._tokens = min(self._rate, self._tokens + (now - self._last) * self._rate)
+                self._tokens = min(self._capacity, self._tokens + (now - self._last) * self._rate)
                 self._last = now
                 if self._tokens >= n:
                     self._tokens -= n
