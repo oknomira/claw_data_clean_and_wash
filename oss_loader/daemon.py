@@ -125,15 +125,25 @@ class PipelineDaemon:
                 return
             raw_dir = self.config.download_dir / date_str
             raw_dir.mkdir(parents=True, exist_ok=True)
+            # Time-of-day bandwidth budget (same scheme as rsync): night
+            # gets the higher cap, day the lower one; 0 disables.
+            hour = _now_bj().hour
+            bwlimit = (
+                self.config.download_bwlimit_night_kbps
+                if hour < 8 or hour >= 20
+                else self.config.download_bwlimit_day_kbps
+            )
             stats = client.download(
                 objects,
                 raw_dir,
                 workers=16,
                 checkpoint_dir=self.config.work_dir / "download_checkpoints",
+                bwlimit_kbps=bwlimit,
             )
             logger.info(
-                "download %s: %d objects, %d downloaded, %d skipped, %d failed",
+                "download %s: %d objects, %d downloaded, %d skipped, %d failed (bwlimit=%s KB/s, Beijing %02d:00)",
                 date_str, len(objects), stats.succeeded, stats.skipped, len(stats.failed),
+                bwlimit, hour,
             )
         except Exception:  # noqa: BLE001 - a failed tick must not kill the daemon
             logger.exception("download tick failed")

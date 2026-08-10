@@ -130,8 +130,9 @@ def cat(ctx, url, head, pretty):
 @click.option("--workers", default=16, show_default=True, help="Concurrent downloads")
 @click.option("--force", is_flag=True, help="Re-download even if checkpointed")
 @click.option("--max-keys", type=int, default=0, help="Download at most N objects (0 = all)")
+@click.option("--bwlimit-kbps", type=int, default=0, show_default=True, help="Total download cap in KB/s across all workers (0 = unlimited)")
 @click.pass_context
-def download(ctx, url, dest, workers, force, max_keys):
+def download(ctx, url, dest, workers, force, max_keys, bwlimit_kbps):
     """Download objects under a URL prefix into a local directory."""
     cfg = _require_config(ctx)
     prefix = _parse_url(cfg, url)
@@ -160,6 +161,7 @@ def download(ctx, url, dest, workers, force, max_keys):
         checkpoint_dir=cfg.work_dir / "download_checkpoints",
         force=force,
         progress=_progress,
+        bwlimit_kbps=bwlimit_kbps,
     )
     click.echo(f"\nDone: {stats.succeeded} downloaded, {stats.skipped} skipped, {len(stats.failed)} failed")
     for key, error in stats.failed[:10]:
@@ -175,12 +177,13 @@ def download(ctx, url, dest, workers, force, max_keys):
 @click.option("--date", "date_str", default=None, help="YYYYMMDD (default: today, UTC)")
 @click.option("--workers", default=16, show_default=True, help="Concurrent downloads")
 @click.option("--max-keys", type=int, default=0, help="Process at most N objects (0 = all)")
+@click.option("--bwlimit-kbps", type=int, default=0, show_default=True, help="Total download cap in KB/s (0 = unlimited)")
 @click.option("--no-sample", is_flag=True, help="Skip per-model review samples")
 @click.option("--archive", "do_archive", is_flag=True, help="Tar raw snapshots after sync (default: off - keep originals; enable for automated runs)")
 @click.option("--force", is_flag=True, help="Re-run even if the date is up to date")
 @click.option("--max-parse-errors", default=5, show_default=True, help="Tolerated unparsable source objects before marking incomplete")
 @click.pass_context
-def sync(ctx, date_str, workers, max_keys, no_sample, do_archive, force, max_parse_errors):
+def sync(ctx, date_str, workers, max_keys, bwlimit_kbps, no_sample, do_archive, force, max_parse_errors):
     """Download one day, merge sessions, write merged/<date>.jsonl."""
     from oss_loader.sync import sync_day
 
@@ -205,6 +208,7 @@ def sync(ctx, date_str, workers, max_keys, no_sample, do_archive, force, max_par
         date_str,
         workers=workers,
         max_keys=max_keys,
+        bwlimit_kbps=bwlimit_kbps,
         sample=not no_sample,
         archive=do_archive,
         force=force,

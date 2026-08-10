@@ -34,6 +34,13 @@ class LoaderConfig(BaseModel):
     archive_dir: Path = Field(default_factory=lambda: Path.cwd() / "archive")
     samples_dir: Path = Field(default_factory=lambda: Path.cwd() / "samples")
     work_dir: Path = Field(default_factory=lambda: Path.cwd() / "work")
+    # TOS download bandwidth budget (KB/s), by Beijing time of day —
+    # mirrors the rsync bwlimit scheme; 0 = unlimited. Defaults to a
+    # generous 100 MB/s ceiling (effectively unlimited on current links);
+    # deployments tune down per environment via config or env overrides
+    # OSS_DOWNLOAD_BWLIMIT_DAY / OSS_DOWNLOAD_BWLIMIT_NIGHT.
+    download_bwlimit_day_kbps: int = 102400   # ≈ 100 MB/s ceiling
+    download_bwlimit_night_kbps: int = 102400  # ≈ 100 MB/s ceiling
     # LLM access for automated pipelines. The scaffold-discovery LLM is
     # SEPARATE from the main pipeline's LLM (round-feedback etc. use
     # LLM_ENDPOINT/LLM_MODEL_ID/LLM_API_KEY per CLAUDE.md): scaffold
@@ -76,6 +83,8 @@ class LoaderConfig(BaseModel):
             "scaffold_llm_baseurl": "SCAFFOLD_LLM_ENDPOINT",
             "scaffold_llm_model": "SCAFFOLD_LLM_MODEL_ID",
             "scaffold_llm_api_key": "SCAFFOLD_LLM_API_KEY",
+            "download_bwlimit_day_kbps": "OSS_DOWNLOAD_BWLIMIT_DAY",
+            "download_bwlimit_night_kbps": "OSS_DOWNLOAD_BWLIMIT_NIGHT",
         }
         for field, env_name in env_map.items():
             value = os.getenv(env_name)

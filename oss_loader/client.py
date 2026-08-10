@@ -118,6 +118,7 @@ class TosClient:
         force: bool = False,
         progress: Callable[[str, int, int], None] | None = None,
         max_retries: int = 3,
+        bwlimit_kbps: int = 0,
     ) -> DownloadStats:
         """Download objects into dest_dir (flat: filename = last key segment).
 
@@ -126,12 +127,21 @@ class TosClient:
         The downloaded byte count is verified against the remote object size
         before a completion marker is written (truncated transfers must not
         be treated as complete). Failed objects are retried with backoff.
+
+        bwlimit_kbps: total download cap in KB/s across ALL worker threads
+        (a shared token bucket; 0 = unlimited). Deployment environments
+        often require a bandwidth budget — see LoaderConfig
+        download_bwlimit_day/night_kbps and the daemon's time-of-day pick.
         """
         stats = DownloadStats()
         dest_dir = Path(dest_dir)
         checkpoint_dir = Path(checkpoint_dir or dest_dir / ".checkpoints")
         dest_dir.mkdir(parents=True, exist_ok=True)
         checkpoint_dir.mkdir(parents=True, exist_ok=True)
+        # one bucket per run: total cap, not per-stream
+        from oss_loader.ratelimit import TokenBucket
+
+        bucket = TokenBucket(bwlimit_kbps * 1024 if bwlimit_kbps > 0 else 0)
 
         def _one(obj: ObjectInfo) -> tuple[str, str | None]:
             key = obj.key
@@ -148,6 +158,7 @@ class TosClient:
                     resp = self._client.get_object(self.config.bucket, key)
                     with open(target, "wb") as f:
                         for chunk in iter(lambda: resp.read(1 << 16), b""):
+                            bucket.consume(len(chunk))
                             f.write(chunk)
                     close = getattr(resp, "close", None)
                     if close:

@@ -97,13 +97,16 @@ oss-loader daemon                       # 常驻调度（下载轮询 30min + �
   "work_dir": "./work",
   "scaffold_llm_baseurl": "http://<llm-host>/v1",
   "scaffold_llm_model": "<model>",
-  "scaffold_llm_api_key": "<key>"
+  "scaffold_llm_api_key": "<key>",
+  "download_bwlimit_day_kbps": 102400,
+  "download_bwlimit_night_kbps": 102400
 }
 ```
 
 - 文件位于 `~/.oss_loader/`（**非项目路径**，镜像打包天然不含凭据）；目录字段可省略用默认（`./download` 等，相对 cwd）。
-- **env 覆盖优先级高于文件**：`TOS_ENDPOINT/TOS_REGION/TOS_BUCKET/TOS_AK/TOS_SK` + `SCAFFOLD_LLM_ENDPOINT/SCAFFOLD_LLM_MODEL_ID/SCAFFOLD_LLM_API_KEY`。
+- **env 覆盖优先级高于文件**：`TOS_ENDPOINT/TOS_REGION/TOS_BUCKET/TOS_AK/TOS_SK` + `SCAFFOLD_LLM_ENDPOINT/SCAFFOLD_LLM_MODEL_ID/SCAFFOLD_LLM_API_KEY` + `OSS_DOWNLOAD_BWLIMIT_DAY/OSS_DOWNLOAD_BWLIMIT_NIGHT`（KB/s）。
 - **scaffold 发现用独立 LLM**（`SCAFFOLD_LLM_*`），与主 pipeline 的 LLM（`LLM_ENDPOINT/LLM_MODEL_ID/LLM_API_KEY`，round-feedback 等用）**分离**，两者模型可不同。
+- **TOS 下载限速**（KB/s，daemon 按北京时段取 day/night，0=不限；CLI `--bwlimit-kbps` 手工覆盖）：默认 102400（≈100MB/s 上限，部署环境按需调小）。
 - 容器部署时挂载：`-v $HOME/.oss_loader:/root/.oss_loader`（或全部用 env 注入）。
 
 # oss_loader 运行视角（本地调试 / 本地服务 / 容器部署）
