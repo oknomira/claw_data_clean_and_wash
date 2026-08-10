@@ -350,10 +350,37 @@ def daemon(ctx, download_interval_min, merge_full_time, merge_half, merge_half_t
 @click.option("--date", "date_str", default=None, help="YYYYMMDD (default: all dates)")
 @click.pass_context
 def status(ctx, date_str):
-    """Show per-date download/merge/sample/archive status."""
-    from oss_loader.status import status_report
+    """Show daemon/pipeline overview + per-date status."""
+    from oss_loader.status import daemon_status, status_report
 
     cfg = _require_config(ctx)
+    # ── daemon / pipeline overview ──
+    ov = daemon_status(cfg)
+    hb = ov["heartbeat"]
+    if hb["alive"]:
+        click.echo(f"daemon: ALIVE (heartbeat {hb['age_seconds']}s ago, {hb['timestamp']})")
+    elif hb["age_seconds"] is not None:
+        click.echo(f"daemon: STALE (heartbeat {hb['age_seconds']}s ago — not running?)")
+    else:
+        click.echo("daemon: not running (no heartbeat file)")
+    if ov["tasks"]:
+        for task in ov["tasks"]:
+            age = f"{task['age_minutes']}min" if task["age_minutes"] is not None else "?"
+            click.echo(f"  task running: {task['task']} (pid {task['pid']}, {age})")
+    else:
+        click.echo("  tasks: none running")
+    if ov["scaffold"]["probe_report"]:
+        pr = ov["scaffold"]["probe_report"]
+        click.echo(
+            f"scaffold probe: {pr.get('file')} (known {pr.get('known', '?')}, "
+            f"unknown {pr.get('unknown_templates', '?')})"
+        )
+    if ov["scaffold"]["extra_scaffolds"] is not None:
+        click.echo(f"scaffold extra table: {ov['scaffold']['extra_scaffolds']} entries")
+    if ov["latest_merged"]:
+        click.echo(f"latest merged: {ov['latest_merged']}")
+    click.echo("")
+    # ── per-date status ──
     rows = status_report(cfg, date_str)
     if not rows:
         click.echo("No data found.")

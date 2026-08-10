@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import tarfile
+import time
 from pathlib import Path
 
 from oss_loader.config import LoaderConfig
@@ -62,3 +63,76 @@ def status_report(config: LoaderConfig, date_str: str | None = None) -> list[dic
             }
         )
     return rows
+
+
+# ── daemon / pipeline overview ───────────────────────────────────────
+
+
+def daemon_status(config) -> dict:
+    """One-glance pipeline overview: daemon heartbeat, running tasks,
+    scaffold discovery state, latest merged date."""
+    heartbeat_path = config.work_dir / "daemon.heartbeat"
+    heartbeat = {"path": str(heartbeat_path), "alive": False, "age_seconds": None, "timestamp": None}
+    try:
+        mtime = heartbeat_path.stat().st_mtime
+        heartbeat["age_seconds"] = int(time.time() - mtime)
+        heartbeat["alive"] = heartbeat["age_seconds"] < 120
+        heartbeat["timestamp"] = heartbeat_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+
+    tasks = []
+    lock_dir = config.work_dir / "task_lock"
+    if lock_dir.is_dir():
+        for lock_path in sorted(lock_dir.glob("*.lock")):
+            entry = {"task": lock_path.stem, "path": str(lock_path)}
+            try:
+                data = json.loads(lock_path.read_text(encoding="utf-8"))
+                entry["pid"] = data.get("pid")
+                entry["start"] = time.strftime(
+                    "%Y-%m-%d %H:%M:%S", time.localtime(float(data.get("start", 0)))
+                )
+                entry["age_minutes"] = int((time.time() - float(data.get("start", 0))) / 60)
+            except (OSError, ValueError, json.JSONDecodeError):
+                entry["age_minutes"] = None
+            tasks.append(entry)
+
+    scaffold = {"probe_report": None, "extra_scaffolds": None}
+    reports_dir = config.work_dir / "reports"
+    if reports_dir.is_dir():
+        reports = sorted(reports_dir.glob("scaffold_probe_*.json"), reverse=True)
+        if reports:
+            try:
+                data = json.loads(reports[0].read_text(encoding="utf-8"))
+                scaffold["probe_report"] = {
+                    "file": reports[0].name,
+                    "known": len(data.get("probe", {}).get("known", {})),
+                    "unknown_templates": len(data.get("probe", {}).get("unknown_templates", {})),
+                }
+            except (OSError, ValueError, json.JSONDecodeError):
+                scaffold["probe_report"] = {"file": reports[0].name}
+    extra_path = config.work_dir / "scaffolds_extra.json"
+    if extra_path.exists():
+        try:
+            scaffold["extra_scaffolds"] = len(
+                json.loads(extra_path.read_text(encoding="utf-8")).get("scaffolds", [])
+            )
+        except (OSError, ValueError, json.JSONDecodeError):
+            pass
+
+    latest_merged = None
+    if config.merged_dir.is_dir():
+        dates = sorted(
+            (p.stem for p in config.merged_dir.glob("*.jsonl")
+             if p.stem.isdigit() and not p.stem.endswith(".debug")),
+            reverse=True,
+        )
+        if dates:
+            latest_merged = dates[0]
+
+    return {
+        "heartbeat": heartbeat,
+        "tasks": tasks,
+        "scaffold": scaffold,
+        "latest_merged": latest_merged,
+    }

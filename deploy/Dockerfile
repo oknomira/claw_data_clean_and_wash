@@ -29,4 +29,11 @@ COPY deploy/supervisord.conf /etc/oss/supervisord.conf
 ENV TZ=Asia/Shanghai \
     PYTHONUNBUFFERED=1
 
+# Container health = daemon heartbeat freshness (<2min; the daemon writes
+# work/daemon.heartbeat every tick). start-period covers supervisord
+# spawn + the first tick.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+  CMD python -c "import os,sys,time; p='/app/work/daemon.heartbeat'; \
+sys.exit(0 if os.path.exists(p) and time.time()-os.path.getmtime(p)<120 else 1)"
+
 ENTRYPOINT ["supervisord", "-n", "-c", "/etc/oss/supervisord.conf"]
