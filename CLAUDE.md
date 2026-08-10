@@ -19,7 +19,7 @@ export LLM_API_KEY=dummy
 
 # currentDate
 
-Today's date is 2026-08-04.
+Today's date is 2026-08-10.
 
 # 常用命令
 
@@ -67,13 +67,60 @@ oss-loader sample --date YYYYMMDD       # 人工 review 抽样（每模型中位
 oss-loader probe --date YYYYMMDD [--sample N]  # 脚手架探查（已知分布 + 未知模板头部；LLM 辅助更新 SCAFFOLDS，见 skills/scaffold-probe）
 oss-loader status [--date]              # 各日期管道状态
 oss-loader archive --date YYYYMMDD      # 原始快照按日 tar（不压缩）
+oss-loader daemon                       # 常驻调度（下载轮询 30min + 每日合并 + rsync；env 见下）
 ```
+
+- 测速脚本：`scripts/speed_test_oss.py`（单连接 + 并发真实读 body，选部署机器用；凭据 TOS_AK/SK 或 ~/.oss_loader/config）。
 
 - 数据源：bucket `prod-chat-api-log`（外网端点 `tos-cn-shanghai.volces.com`；内网跨地域不可达，已放弃）。对象路径 `maas-api-llm/chat-api-log/<YYYYMMDD>/<user_id>/<trace_id>.json`。
 - 每个对象 = 一次 API 调用的完整日志：`request_param.messages`（完整累积上下文）+ `respose_content`（**四种形态**：OpenAI 流式 chunks / OpenAI 完整 dict / Anthropic SSE 流 / Anthropic 非流式 message dict）+ 顶层 `model`/`code`/`trace_id`。
 - 核心模块：`oss_loader/merge.py`（parse_snapshot 四格式重建 / SessionBuilder 严格包含聚类+等长去重+内存释放 / merge_session 位置对齐+model 全覆盖 / to_unisound_record 双锚轮）、`oss_loader/scaffold.py`（SCAFFOLDS 名表 + extract_system_prompt + probe）。
-- 关键机制（实测）：快照 k 的输出 = 重建(k)，出现在快照 k+1 的 messages 追加位置；user_id 目录≠单会话（前缀聚类）；OpenClaw 心跳消息原地更新（比较时归一化时间戳）；reasoning 字段随模型（reasoning_content vs reasoning）且**回灌剥离**（只在产生它的快照里，逐快照提取）；tool 结果后 user 插话用**双锚轮**（User+Tool+Assistant）保留；Anthropic user[tool_result] 拆分进 Tool 字段（F1）；system_prompt 从 messages fallback 到 request_param.system（跳过 x-anthropic-billing-header 注入，N6）；scaffold 检测（system prompt 头部 600 字符，命中才 domain=Agent）。
-- 运行时目录（download/merged/samples/archive/work/）已 gitignore；sync 单实例锁（work/sync.lock）+ 生产 merged 原子备份（.bak）；sync 跨 user 组并行（`--workers`=进程池大小），worker 写分片（work/parts/）主进程按序合并——内存有界 + 输出确定性。
+- 关键机制（实测）：快照 k 的输出 = 重建(k)，出现在快照 k+1 的 messages 追加位置；user_id 目录≠单会话（前缀聚类）；OpenClaw 心跳消息原地更新（比较时归一化时间戳）；reasoning 字段随模型（reasoning_content vs reasoning）且**回灌剥离**（只在产生它的快照里，逐快照提取）；tool 结果后 user 插话用**双锚轮**（User+Tool+Assistant）保留；Anthropic user[tool_result] 拆分进 Tool 字段（F1）；system_prompt 从 messages fallback 到 request_param.system（跳过 x-anthropic-billing-header 注入，N6）；scaffold 检测（system prompt 头部 600 字符）。
+- **输出格式 v260807**（data_format_unisound.txt 更新）：`domain` = scaffold 或 tools 非空 → `GeneralAgent`，否则按轮数 `单轮`/`多轮`；`Chosen` = **字典** `{effort: 答案键}`（effort 空用 `default`，答案键=`Model@effort`/`Model@default` 且必须在 dialog[-1] 出现）；`Rejected` = 答案键字符串；`task_describe` = `<最后轮模型>-api_log`（英文 query 加 `-en`）。
+- 运行时目录（download/merged/samples/archive/work/）已 gitignore；sync 单实例锁（work/sync.lock）+ 生产 merged 原子备份（.bak）；sync 跨 user 组并行（`--workers`=进程池大小），worker 写分片（work/parts/）主进程按序合并——内存有界 + 输出确定性；**TaskLock**（work/task_lock/，daemon 各任务防重入：原子 O_EXCL 锁文件 + 超时过期抢占，PV 上 flock 不可靠的替代）。
+
+# oss_loader 运行视角（本地调试 / 本地服务 / 容器部署）
+
+## 本地调试运行（日常开发）
+
+```bash
+# 环境：仓库内 .venv（uv 管理，见上方运行环境）
+./.venv/bin/python -m oss_loader.cli status                 # 各日期管道状态
+./.venv/bin/python -m oss_loader.cli sync --date 20260804   # 增量/幂等（对象数未变则跳过）
+./.venv/bin/python -m oss_loader.cli sync --date 20260804 --force  # 全量重建（~7 分钟）
+./.venv/bin/python -m oss_loader.cli sync --date YYYYMMDD --max-keys 1500  # debug 模式（写 .debug.jsonl，不碰生产）
+./.venv/bin/python -m oss_loader.cli sample --date 20260804 # 重跑抽样（会清理旧样本）
+./.venv/bin/python -m oss_loader.cli probe --date 20260804  # 脚手架探查
+./.venv/bin/python scripts/speed_test_oss.py --objects 30 --concurrency 16  # 选部署机测速
+./.venv/bin/pytest tests/test_oss_loader*.py -q             # oss_loader 单测
+```
+
+## 本地服务部署（常驻调度，目标集群到位前）
+
+```bash
+# 常驻 daemon：下载轮询 30min（北京时区）+ 每日 01:30 完整合并（昨日+归档）+ 可选 13:30 半程
+./.venv/bin/python -m oss_loader.cli daemon [--download-interval-min 30] [--merge-half]
+# env 可覆盖：OSS_MERGE_FULL_TIME / OSS_MERGE_HALF / OSS_RSYNC_TARGET（未配则跳过同步）
+#            OSS_RSYNC_BWLIMIT_DAY=3125（25Mbps）/ OSS_RSYNC_BWLIMIT_NIGHT=12800（100Mbps，KB/s）
+# 任务互斥：TaskLock（work/task_lock/）——轮询触发时任务已在跑则跳过，绝不重复下载
+# 守护：可用 nohup / 自有 supervisord 实例（deploy/supervisord.conf 参考）；本机无 systemd
+```
+
+## 容器部署（正式形态）
+
+```bash
+# 构建（apt/pip 已走火山内网源，本机 docker 可用）
+IMAGE=oss-pipeline:latest ./scripts/build_image.sh          # 或 docker build -f deploy/Dockerfile -t oss-pipeline:latest .
+# 运行（ENTRYPOINT=supervisord，镜像内守护 daemon；数据目录挂卷，凭据 env 注入）
+docker run -d --name oss-pipeline \
+  -v $PWD/download:/app/download -v $PWD/merged:/app/merged \
+  -v $PWD/archive:/app/archive -v $PWD/work:/app/work \
+  -e TOS_AK=... -e TOS_SK=... \
+  -e OSS_RSYNC_TARGET=user@host:path \
+  oss-pipeline:latest
+# 正式编排（待部署环境）：k8s Deployment（常驻）/ CronJob（定时任务，每任务容器直接跑 oss-loader）
+# 详见 docs/phase_august/deployment-design.md（含带宽实测待办、续接清单）
+```
 
 # 架构概览
 
