@@ -142,25 +142,28 @@ class TestInitAndProbe:
         d = PipelineDaemon(config)
         assert d._needs_init() is False
 
-    def test_probe_due_at_0030(self, tmp_path, monkeypatch):
+    def test_probe_runs_after_merge_success(self, tmp_path, monkeypatch):
         d = _daemon(tmp_path)
-        probes = []
-        monkeypatch.setattr(d, "_run_probe", lambda: probes.append(1))
-        d._tick(_bj(2026, 8, 7, 1, 0))  # after 00:30 → probe runs
-        assert probes == [1]
-        assert d._last_probe == _bj(2026, 8, 7, 1, 0)
+        calls = []
+        monkeypatch.setattr(d, "_run_merge", lambda date_str, archive: setattr(d, "_last_sync_ok", True))
+        monkeypatch.setattr(d, "_run_probe", lambda: calls.append("probe"))
+        d._tick(_bj(2026, 8, 7, 2, 0))  # full merge at 01:30 succeeded
+        assert calls == ["probe"]
+        assert d._last_probe == _bj(2026, 8, 7, 2, 0)
 
-    def test_probe_not_due_before_0030(self, tmp_path, monkeypatch):
+    def test_probe_not_run_when_merge_fails(self, tmp_path, monkeypatch):
         d = _daemon(tmp_path)
-        probes = []
-        monkeypatch.setattr(d, "_run_probe", lambda: probes.append(1))
-        d._tick(_bj(2026, 8, 7, 0, 10))
-        assert probes == []
+        calls = []
+        monkeypatch.setattr(d, "_run_merge", lambda date_str, archive: setattr(d, "_last_sync_ok", False))
+        monkeypatch.setattr(d, "_run_probe", lambda: calls.append("probe"))
+        d._tick(_bj(2026, 8, 7, 2, 0))
+        assert calls == []
 
-    def test_probe_once_per_day(self, tmp_path, monkeypatch):
+    def test_probe_not_rerun_same_day(self, tmp_path, monkeypatch):
         d = _daemon(tmp_path)
-        probes = []
-        monkeypatch.setattr(d, "_run_probe", lambda: probes.append(1))
-        d._tick(_bj(2026, 8, 7, 1, 0))
-        d._tick(_bj(2026, 8, 7, 12, 0))  # same day, already probed
-        assert probes == [1]
+        calls = []
+        monkeypatch.setattr(d, "_run_merge", lambda date_str, archive: setattr(d, "_last_sync_ok", True))
+        monkeypatch.setattr(d, "_run_probe", lambda: calls.append("probe"))
+        d._last_merge_full = _bj(2026, 8, 7, 2, 0)  # already merged this morning
+        d._tick(_bj(2026, 8, 7, 12, 0))
+        assert calls == []

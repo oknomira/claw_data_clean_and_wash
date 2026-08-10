@@ -106,7 +106,7 @@ stdout_logfile=/dev/stdout   # 容器日志走 stdout（k8s 日志采集）
    └─ oss-pipeline-daemon（常驻，2026-08-10 增强）
         ├─ 启动 init：数据目录为空（新部署）→ 逐日全量回填（download+merge+archive，marker 幂等，中断续跑；--skip-init 关闭）
         ├─ 下载轮询循环：每 30-60 分钟 tick（北京日期增量下载）
-        ├─ 脚手架 probe：每日 00:30（01:30 合并前）探查最近有数据的日期 → work/reports/scaffold_probe_<date>.json（候选供 scaffold-probe skill 确认，名表不自动改）
+        ├─ 脚手架 probe：完整合并成功后触发（合并补拉昨日尾段使原始数据完整）→ work/reports/scaffold_probe_<date>.json（候选供 scaffold-probe skill 确认，名表不自动改；新脚手架次日合并生效）
         ├─ 每日合并调度：北京 01:30 完整 + 可选 13:30 半程（zoneinfo 算北京时刻）
         ├─ 合并完成后触发 rsync 同步
         ├─ 启动日志打印状态查看命令（oss-loader status / 心跳 / 锁 / 报告位置）

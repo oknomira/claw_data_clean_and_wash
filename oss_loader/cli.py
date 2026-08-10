@@ -298,10 +298,9 @@ def probe(ctx, date_str, sample_size):
               help="Daily full merge time (Beijing HH:MM, yesterday's data + archive)")
 @click.option("--merge-half", is_flag=True, help="Enable the half-day merge (today, no archive)")
 @click.option("--merge-half-time", default="13:30", show_default=True, help="Half-day merge time (Beijing)")
-@click.option("--probe-time", default="00:30", show_default=True, help="Daily scaffold probe time, before the full merge (Beijing)")
 @click.option("--skip-init", is_flag=True, help="Skip the full init on empty data dirs")
 @click.pass_context
-def daemon(ctx, download_interval_min, merge_full_time, merge_half, merge_half_time, probe_time, skip_init):
+def daemon(ctx, download_interval_min, merge_full_time, merge_half, merge_half_time, skip_init):
     """Run the resident pipeline scheduler (download/merge/sync).
 
     Runs forever; each task is guarded by a TaskLock (work/task_lock/) —
@@ -309,7 +308,7 @@ def daemon(ctx, download_interval_min, merge_full_time, merge_half, merge_half_t
     On startup with empty data dirs a full init (per-day backfill) runs
     before the normal rhythm. Env overrides: OSS_DOWNLOAD_INTERVAL_MIN,
     OSS_MERGE_FULL_TIME, OSS_MERGE_HALF, OSS_MERGE_HALF_TIME,
-    OSS_PROBE_TIME, OSS_SKIP_INIT, OSS_RSYNC_TARGET,
+    OSS_SKIP_INIT, OSS_RSYNC_TARGET,
     OSS_RSYNC_BWLIMIT_DAY/NIGHT (KB/s), OSS_RSYNC_INCLUDE_ARCHIVE.
     """
     from oss_loader.daemon import PipelineDaemon
@@ -329,7 +328,6 @@ def daemon(ctx, download_interval_min, merge_full_time, merge_half, merge_half_t
         merge_full_time=merge_full_time,
         merge_half=merge_half or os.getenv("OSS_MERGE_HALF", "0") in ("1", "true", "yes"),
         merge_half_time=merge_half_time,
-        probe_time=probe_time or os.getenv("OSS_PROBE_TIME", "00:30"),
         skip_init=skip_init or os.getenv("OSS_SKIP_INIT", "0") in ("1", "true", "yes"),
         rsync_target=os.getenv("OSS_RSYNC_TARGET", ""),
         rsync_bwlimit_day=int(os.getenv("OSS_RSYNC_BWLIMIT_DAY", "3125")),
